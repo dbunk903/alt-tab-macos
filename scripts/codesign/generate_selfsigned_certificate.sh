@@ -21,8 +21,9 @@ EOL
 
 # generate key
 openssl genrsa -out $certificateFile.key 2048
-# generate self-signed certificate
-openssl req -x509 -new -config $certificateFile.conf -nodes -key $certificateFile.key -extensions extensions -sha256 -out $certificateFile.crt
+# generate self-signed certificate. Without -days, openssl issues it for 30 days; once it expires codesign refuses it,
+# and a new certificate changes the app's designated requirement, so macOS privacy grants must be given again
+openssl req -x509 -new -days 3650 -config $certificateFile.conf -nodes -key $certificateFile.key -extensions extensions -sha256 -out $certificateFile.crt
 
 openssl_version=$(openssl version)
 # openssl v3.x requires to pass -legacy
