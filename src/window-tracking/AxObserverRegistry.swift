@@ -22,6 +22,7 @@ class AxObserverRegistry {
 
     private var observers = [pid_t: ObserverEntry]()
     private var health = AxObserverHealthState()
+    private var recoveryTickArmed = false
     /// The pids whose observer currently holds a live `titleChanged` subscription. `health` belongs to the
     /// AX thread, but the decision "may this window's title read be skipped" is taken on main, on the event
     /// path, so the one bit main needs is mirrored here. An app missing from it is simply read the old way,
@@ -30,6 +31,7 @@ class AxObserverRegistry {
 
     private static let destroyCorrelations = ConcurrentMap<pid_t, AxDestroyCorrelation>()
 
+    #if DEBUG
     /// **Pids whose `elementDestroyed` deliveries are dropped on arrival**, so the app looks to the rest of
     /// AltTab exactly like one whose accessibility implementation accepted the subscription and never posts:
     /// the capability never turns on, and every close falls back to the WindowServer's order-out probe.
@@ -58,6 +60,7 @@ class AxObserverRegistry {
     static func destroysAreMuted(_ pid: pid_t) -> Bool {
         mutedDestroyPids.withLock { $0[pid] != nil }
     }
+    #endif
 
     /// **The join `AXUIElementDestroyed` needs.** Its element is dead by callback time, so it cannot be asked
     /// its wid — but `CFEqual` recognises it against the element AltTab cached for the window when it was
@@ -106,6 +109,32 @@ class AxObserverRegistry {
 
     static func forgetTrackedElements(pid: pid_t) {
         trackedElements.withLock { $0[pid] = nil }
+        nonWindowElements.withLock { $0[pid] = nil }
+    }
+
+    /// Elements that answered a non-window role to a title notification, per pid, so the next delivery from
+    /// the same element costs nothing. The subscription is on the application element, and a web page with a
+    /// live timer retitles one `AXStaticText` several times a second: measured 88 of 100 deliveries from a
+    /// single element over 45s of one idle Chrome window, each paying two round trips to learn it was not
+    /// the window. A descendant never becomes a window (an `AXUIElementID` is not reused within a process),
+    /// so the verdict holds for the process's life; dropped with `forgetTrackedElements`.
+    ///
+    /// Bounded and FIFO: a page that re-creates its nodes would otherwise grow it without limit, and the
+    /// element it retitles most is the one that stays hot.
+    private static let nonWindowElements = ConcurrentMap<pid_t, [AXUIElement]>()
+    private static let nonWindowElementsCapacity = 32
+
+    private static func isKnownNonWindow(_ element: AXUIElement, pid: pid_t) -> Bool {
+        nonWindowElements.withLock { $0[pid]?.contains { CFEqual($0, element) } ?? false }
+    }
+
+    private static func noteNonWindow(_ element: AXUIElement, pid: pid_t) {
+        nonWindowElements.withLock { map in
+            var elements = map[pid] ?? []
+            elements.append(element)
+            if elements.count > nonWindowElementsCapacity { elements.removeFirst() }
+            map[pid] = elements
+        }
     }
 
     /// Which tracked window this dead element was. A linear `CFEqual` scan over one app's windows: no IPC, so
@@ -171,16 +200,21 @@ class AxObserverRegistry {
 
     /// **The sparse recovery tick.** Every other trigger needs something to happen — an activation, a wake,
     /// an unlock. An app that was wedged and quietly starts answering again causes none of them, so without a
-    /// tick it stays quarantined until the user happens to activate it. The health policy refuses anything
-    /// not actually in cooldown, so this costs one pass over the table.
+    /// tick it stays quarantined until the user happens to activate it. It is armed only while something
+    /// waits out a cooldown (`awaitsRecovery`): with every app healthy, nothing wakes the CPU for it.
     func startRecoveryTicks() {
-        scheduleRecoveryTick()
+        onAxThread { self.armRecoveryTickIfNeeded() }
     }
 
-    private func scheduleRecoveryTick() {
+    /// AX thread only, like `recoveryTickArmed`.
+    private func armRecoveryTickIfNeeded() {
+        guard !recoveryTickArmed, health.awaitsRecovery else { return }
+        recoveryTickArmed = true
         BackgroundWork.axSemanticsThread?.asyncAfter(Self.recoveryTickInterval) { [weak self] in
-            self?.recoverAll(.recoveryTick)
-            self?.scheduleRecoveryTick()
+            guard let self else { return }
+            recoveryTickArmed = false
+            recoverAll(.recoveryTick)
+            onAxThread { self.armRecoveryTickIfNeeded() }
         }
     }
 
@@ -252,8 +286,8 @@ class AxObserverRegistry {
         publishHealth(process)
     }
 
-    /// Every `AXObserverCreate` result is checked. The old code force-unwrapped the observer and asked in a
-    /// comment whether it could ever be nil; it can, for a process that is already gone.
+    /// The observer is checked, never force-unwrapped: `AXObserverCreate` does return nil, for a process
+    /// that is already gone.
     private func makeObserver(_ process: ProcessGeneration, generation: UInt64)
         -> (entry: ObserverEntry?, error: AxObserverError?) {
         var observer: AXObserver?
@@ -269,6 +303,7 @@ class AxObserverRegistry {
 
     private func scheduleObserverCreationRetry(_ process: ProcessGeneration,
                                                _ deadline: MonotonicTimestamp) {
+        armRecoveryTickIfNeeded()
         let delay = Self.delay(until: deadline)
         BackgroundWork.axSemanticsThread?.asyncAfter(max(delay, 0)) {
             self.startObserverCreation(process)
@@ -322,7 +357,14 @@ class AxObserverRegistry {
         // owed when a process that had no working subscriptions gains one: that is the moment its windows
         // may be acquirable at last.
         if hadNothing, case .capabilitySubscribed = decision {
-            DispatchQueue.main.async { Applications.manuallyRefreshAllWindows() }
+            DispatchQueue.main.async {
+                // The rescan is owed a fresh surface budget or it cannot act on what this moment just
+                // taught it: the inventory sweep's give-up is keyed to the app's window set, so the
+                // verdicts it reached while this process was silent would refuse this very pass, and the
+                // app would keep its icon placeholder for as long as it keeps its window set still (#6031).
+                Applications.forgetAcquisitionFailures(pid: process.pid)
+                Applications.manuallyRefreshAllWindows()
+            }
         }
         switch decision {
         case let .retryScheduled(_, at, _): scheduleRetry(process, at)
@@ -342,6 +384,7 @@ class AxObserverRegistry {
     /// and the only thing retrying anything was the sparse tick — which is why a wedged app that started
     /// answering again took up to a tick plus a cooldown to come back.
     private func scheduleRetry(_ process: ProcessGeneration, _ deadline: MonotonicTimestamp) {
+        armRecoveryTickIfNeeded()
         let delay = Self.delay(until: deadline)
         BackgroundWork.axSemanticsThread?.asyncAfter(max(delay, 0)) {
             guard self.health.entry(for: process) != nil else { return }
@@ -422,22 +465,37 @@ class AxObserverRegistry {
     /// `AXCallScheduler` plus the per-wid throttle on the apply side are what bound an app that renames its
     /// window continuously.
     ///
-    /// **The role is read with the title, and decides whether the title counts.** A delivery names any
-    /// element of the app, and only a window's own element speaks for the window: `AxTitleNotificationPolicy`
-    /// says why, and #6011 is what it costs to skip. The role rides along in the same
-    /// `AXUIElementCopyMultipleAttributeValues`, so it costs no extra round trip.
+    /// **The role decides whether the title counts.** A delivery names any element of the app, and only a
+    /// window's own element speaks for the window: `AxTitleNotificationPolicy` says why, and #6011 is what
+    /// it costs to skip.
+    ///
+    /// Two local `CFEqual` scans run before any IPC, on the observer thread. An element cached as a window's
+    /// root (`trackedElements`) IS the window, so its wid is known and only the title is read. An element
+    /// already seen to be a descendant (`nonWindowElements`) is dropped outright. Anything else pays one read
+    /// for role and title together, and the wid only once the role says window, so a descendant's first
+    /// delivery costs one round trip rather than two and its later ones cost none.
     private func refreshTitle(_ process: ProcessGeneration, _ element: AXUIElement) {
+        guard !Self.isKnownNonWindow(element, pid: process.pid) else { return }
+        let trackedWid = Self.trackedWid(of: element, pid: process.pid)
         AXCallScheduler.shared.schedule(key: Self.perElementKey("axobs-title", process.pid, element),
                                         context: "axSemantics", pid: process.pid) {
-            guard let wid = try? element.cgWindowId(pid: process.pid), wid != 0,
-                  let attributes = try? element.attributes([kAXTitleAttribute, kAXRoleAttribute], pid: process.pid)
+            if let wid = trackedWid {
+                guard let axTitle = try? element.attributes([kAXTitleAttribute], pid: process.pid).title else { return }
+                let title = Window.axOrLiveWindowServerTitle(axTitle, wid)
+                DispatchQueue.main.async { Applications.applyObservedTitle(wid: wid, title: title) }
+                return
+            }
+            guard let attributes = try? element.attributes([kAXTitleAttribute, kAXRoleAttribute], pid: process.pid)
                 else { return }
             switch AxTitleNotificationPolicy.verdict(role: attributes.role, title: attributes.title) {
                 case .ignoreNotTheWindow:
-                    Logger.debug { "axTitle #\(wid) named role=\(attributes.role ?? "nil"); ignored" }
+                    Self.noteNonWindow(element, pid: process.pid)
+                    Logger.debug { "axTitle pid=\(process.pid) named role=\(attributes.role ?? "nil"); ignored" }
                 case .ignoreNoTitle: break
-                case .apply(let title):
+                case .apply(let axTitle):
+                    guard let wid = try? element.cgWindowId(pid: process.pid), wid != 0 else { return }
                     Self.offerElement(process, wid, element, source: "axTitle")
+                    let title = Window.axOrLiveWindowServerTitle(axTitle, wid)
                     DispatchQueue.main.async { Applications.applyObservedTitle(wid: wid, title: title) }
             }
         }
@@ -448,8 +506,10 @@ class AxObserverRegistry {
     /// apps rebuild one while its window stays on screen (Chromium and Electron do it routinely), and
     /// condemning on that edge alone made a live QQ window vanish and return with no MRU history (#5785).
     private func windowDestroyed(_ process: ProcessGeneration, _ element: AXUIElement) {
+        #if DEBUG
         // Dropped BEFORE the match, so a muted app never proves delivery and never gains the capability.
         guard !Self.destroysAreMuted(process.pid) else { return }
+        #endif
         guard let wid = Self.trackedWid(of: element, pid: process.pid) else { return }
         Self.noteDestroy(pid: process.pid, wid: wid, at: ProcessInfo.processInfo.systemUptime)
         DispatchQueue.main.async {
@@ -481,24 +541,22 @@ class AxObserverRegistry {
     /// identity rather than a guess from titles or geometry — and it is readable at the instant the OS
     /// announces the window (measured on Finder, Terminal and TextEdit).
     ///
-    /// **Not gated on the app's known tab capability, deliberately.** The walk costs one `kAXChildren` round
-    /// trip plus one per child, which IS the expense `TabReadPolicy` rations — but what it rations is the
-    /// per-show pass doing this for every tracked window on every summon, hundreds of trips per press. Here
-    /// it is one window, on a real user action, and `AXCallScheduler`'s per-key dedup collapses a burst.
+    /// **Not gated on the app's known tab capability, deliberately.** The walk costs a bounded child-count +
+    /// child-page pair, then one round trip per child, which IS the expense `TabReadPolicy` rations — but
+    /// what it rations is the per-show pass doing this for every tracked window on every summon, hundreds of
+    /// trips per press. Here it is one window, on a real user action, and `AXCallScheduler`'s per-key dedup
+    /// collapses a burst.
     /// Gating on "this app has shown tabs before" was tried and is worse than useless: an app whose windows
     /// happened to have no tabs when AltTab started has the gate closed, so the tabs it opens later are never
     /// read on the notification at all.
     private static func readTabGroup(_ element: AXUIElement, pid: pid_t) -> TabGroupObservation {
-        guard let children = try? element.attributes([kAXChildrenAttribute], pid: pid).children
-            else { return .unknown }
-        guard let group = TabGroup.extractTabGroup(children) else { return .standalone }
-        return .group(titles: group.titles, token: group.token)
+        element.tabGroupObservation(pid: pid)
     }
 
-    /// **Every notification arrives holding a live window element; three of the four handlers used to read
-    /// its wid and drop it.** Offering it costs nothing here: the wid it is keyed by was just read off this
-    /// same element, so the binding is proven rather than guessed. `Applications.applyObservedElement` owns
-    /// the decision, including the role check that keeps a descendant out of `Window.axUiElement`.
+    /// **Every notification arrives holding a live window element, so offer it rather than drop it.** It
+    /// costs nothing here: the wid it is keyed by was just read off this same element, so the binding is
+    /// proven rather than guessed. `Applications.applyObservedElement` owns the decision, including the
+    /// role check that keeps a descendant out of `Window.axUiElement`.
     ///
     /// The reason to bother is the other Space: the posting path has no Space term, so this is the only
     /// channel that hands over an element for a window `kAXWindows` hides, short of the brute-force sweep.
@@ -627,40 +685,31 @@ class AxObserverRegistry {
     /// is a busy process and cools down; `.notificationUnsupported` is permanent for THAT notification only
     /// and must not mark the whole observer unhealthy; `.apiDisabled` is global and must not be hammered per
     /// pid.
-    private static func result(from error: AXError) -> AxSubscriptionResult {
-        switch error {
-        case .success: return .success
-        case .notificationAlreadyRegistered: return .alreadyRegistered
+    ///
+    /// **Only OUR permission being gone is global.** Measured: several processes on a machine with
+    /// Accessibility granted still answer `kAXErrorAPIDisabled` (-25211) for their own reasons. Passing
+    /// that straight through set the provider's global-permission flag and every later subscription for
+    /// EVERY app was refused before it was attempted — 138 successful subscriptions, then silence. So the
+    /// escalation is gated on `AXIsProcessTrusted`, and an individual app's refusal is a per-pid
+    /// temporary failure like any other.
+    private static func error(from result: AXError) -> AxObserverError {
+        switch result {
         case .notificationUnsupported: return .notificationUnsupported
         case .notImplemented: return .notImplemented
         case .cannotComplete: return .cannotComplete
         case .invalidUIElement: return .invalidUIElement
         case .invalidUIElementObserver: return .invalidObserver
-        // **Only OUR permission being gone is global.** Measured: several processes on a machine with
-        // Accessibility granted still answer `kAXErrorAPIDisabled` (-25211) for their own reasons. Passing
-        // that straight through set the provider's global-permission flag and every later subscription for
-        // EVERY app was refused before it was attempted — 138 successful subscriptions, then silence. So the
-        // escalation is gated on `AXIsProcessTrusted`, and an individual app's refusal is a per-pid
-        // temporary failure like any other.
         case .apiDisabled: return AXIsProcessTrusted() ? .cannotComplete : .apiDisabled
         case .illegalArgument: return .invalidArgument
         default: return .genericFailure
         }
     }
 
-    private static func error(from result: AXError) -> AxObserverError {
-        switch result {
-        case .cannotComplete: return .cannotComplete
-        case .invalidUIElement: return .invalidUIElement
-        // **Only OUR permission being gone is global.** Measured: several processes on a machine with
-        // Accessibility granted still answer `kAXErrorAPIDisabled` (-25211) for their own reasons. Passing
-        // that straight through set the provider's global-permission flag and every later subscription for
-        // EVERY app was refused before it was attempted — 138 successful subscriptions, then silence. So the
-        // escalation is gated on `AXIsProcessTrusted`, and an individual app's refusal is a per-pid
-        // temporary failure like any other.
-        case .apiDisabled: return AXIsProcessTrusted() ? .cannotComplete : .apiDisabled
-        case .illegalArgument: return .invalidArgument
-        default: return .genericFailure
+    private static func result(from axError: AXError) -> AxSubscriptionResult {
+        switch axError {
+        case .success: return .success
+        case .notificationAlreadyRegistered: return .alreadyRegistered
+        default: return .failed(error(from: axError))
         }
     }
 }

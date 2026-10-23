@@ -1,3 +1,167 @@
+# [11.10.0](https://github.com/lwouis/alt-tab-macos/compare/v11.9.2...v11.10.0) (2026-10-22)
+
+
+### Bug Fixes
+
+* hide QSpace Pro's desktop from the window list (closes [#6125](https://github.com/lwouis/alt-tab-macos/issues/6125)) ([bcc04b2](https://github.com/lwouis/alt-tab-macos/commit/bcc04b2))
+* keep a new tab from briefly showing as a separate window ([56d0189](https://github.com/lwouis/alt-tab-macos/commit/56d0189))
+* keep icons and translated labels readable in Settings ([6989607](https://github.com/lwouis/alt-tab-macos/commit/6989607))
+* keep notification badges readable in App Icons (closes [#6124](https://github.com/lwouis/alt-tab-macos/issues/6124)) ([e06b105](https://github.com/lwouis/alt-tab-macos/commit/e06b105))
+* keep switching responsive and avoid unwanted keyboard sounds ([44dcbe3](https://github.com/lwouis/alt-tab-macos/commit/44dcbe3))
+* keep the window order right after switching to a busy app ([4486747](https://github.com/lwouis/alt-tab-macos/commit/4486747))
+* match popovers to the app theme and shorten shortcut labels ([7a68c5a](https://github.com/lwouis/alt-tab-macos/commit/7a68c5a))
+* show complete thumbnails for windows with large dialogs ([8665030](https://github.com/lwouis/alt-tab-macos/commit/8665030))
+* show update dialogs and shortcut recording in your language ([49c1012](https://github.com/lwouis/alt-tab-macos/commit/49c1012))
+
+
+### Features
+
+* improve the Pro trial experience ([293fc2a](https://github.com/lwouis/alt-tab-macos/commit/293fc2a))
+* refresh illustrations throughout the app ([1e7d6ba](https://github.com/lwouis/alt-tab-macos/commit/1e7d6ba))
+* support shared team licenses ([37fcf7f](https://github.com/lwouis/alt-tab-macos/commit/37fcf7f))
+
+
+### Performance Improvements
+
+* make AltTab smaller to download and install ([7c01517](https://github.com/lwouis/alt-tab-macos/commit/7c01517))
+
+## [11.9.2](https://github.com/lwouis/alt-tab-macos/compare/v11.9.1...v11.9.2) (2026-10-13)
+
+
+### Bug Fixes
+
+* keys typed right after a switch might be ignored (closes [#6113](https://github.com/lwouis/alt-tab-macos/issues/6113)) ([332c23f](https://github.com/lwouis/alt-tab-macos/commit/332c23f))
+
+## [11.9.1](https://github.com/lwouis/alt-tab-macos/compare/v11.9.0...v11.9.1) (2026-10-11)
+
+
+### Bug Fixes
+
+* a hidden WeChat window might disappear from AltTab (closes [#6020](https://github.com/lwouis/alt-tab-macos/issues/6020)) ([736b606](https://github.com/lwouis/alt-tab-macos/commit/736b606))
+* a possible crash after switching windows ([5d7bd7b](https://github.com/lwouis/alt-tab-macos/commit/5d7bd7b))
+* just-closed Slack or Joplin windows might briefly remain listed ([d106daf](https://github.com/lwouis/alt-tab-macos/commit/d106daf))
+* switching away from CapCut might leave it in front (closes [#6097](https://github.com/lwouis/alt-tab-macos/issues/6097)) ([9253c2b](https://github.com/lwouis/alt-tab-macos/commit/9253c2b))
+* the Chrome find bar might appear as a window (closes [#6096](https://github.com/lwouis/alt-tab-macos/issues/6096)) ([9106426](https://github.com/lwouis/alt-tab-macos/commit/9106426))
+* the switcher might close while the shortcut is held (closes [#6091](https://github.com/lwouis/alt-tab-macos/issues/6091)) ([e42befa](https://github.com/lwouis/alt-tab-macos/commit/e42befa))
+* web app titles might be stale or show the app name (closes [#6089](https://github.com/lwouis/alt-tab-macos/issues/6089)) ([2a4c803](https://github.com/lwouis/alt-tab-macos/commit/2a4c803))
+
+# [11.9.0](https://github.com/lwouis/alt-tab-macos/compare/v11.8.0...v11.9.0) (2026-10-06)
+
+
+### Bug Fixes
+
+* a closed AltTab reminder could reopen after switching ([d2ab584](https://github.com/lwouis/alt-tab-macos/commit/d2ab584))
+* a tab moved to its own window could be skipped (closes [#6093](https://github.com/lwouis/alt-tab-macos/issues/6093)) ([ec8fc80](https://github.com/lwouis/alt-tab-macos/commit/ec8fc80))
+* a window closed right after it opened could stay in the switcher ([008670a](https://github.com/lwouis/alt-tab-macos/commit/008670a))
+* a window opened right as its app launched could be missing ([df4f8af](https://github.com/lwouis/alt-tab-macos/commit/df4f8af))
+* app icons could be missing or wrong after the first launch ([4195853](https://github.com/lwouis/alt-tab-macos/commit/4195853))
+* cancelling a shortcut conflict still showed the new shortcut ([bf54c3a](https://github.com/lwouis/alt-tab-macos/commit/bf54c3a))
+* fullscreen Chrome could show a smaller duplicate (closes [#6094](https://github.com/lwouis/alt-tab-macos/issues/6094)) ([fd4d952](https://github.com/lwouis/alt-tab-macos/commit/fd4d952))
+* fullscreen window from another screen showed for 20s (closes [#6087](https://github.com/lwouis/alt-tab-macos/issues/6087)) ([4d0ac28](https://github.com/lwouis/alt-tab-macos/commit/4d0ac28))
+* permission changes could be missed until restart ([#5739](https://github.com/lwouis/alt-tab-macos/issues/5739)) ([d630d87](https://github.com/lwouis/alt-tab-macos/commit/d630d87))
+* rare hangs, memory leaks and timing glitches ([ce67fd1](https://github.com/lwouis/alt-tab-macos/commit/ce67fd1)), closes [#6086](https://github.com/lwouis/alt-tab-macos/issues/6086)
+* search could highlight the wrong letters or ignore uppercase ([8c391c4](https://github.com/lwouis/alt-tab-macos/commit/8c391c4))
+* selected window could stay behind the previous one (closes [#6064](https://github.com/lwouis/alt-tab-macos/issues/6064)) ([14b9d7f](https://github.com/lwouis/alt-tab-macos/commit/14b9d7f))
+* settings search did not find apps in the exceptions list ([fef7463](https://github.com/lwouis/alt-tab-macos/commit/fef7463))
+* shortcut 1 could lose its grouping settings after an upgrade ([90b8b33](https://github.com/lwouis/alt-tab-macos/commit/90b8b33))
+* some new windows could keep an empty thumbnail ([db5c570](https://github.com/lwouis/alt-tab-macos/commit/db5c570))
+* some Settings labels could sit a little above their control ([dc8df22](https://github.com/lwouis/alt-tab-macos/commit/dc8df22))
+* switcher could stay invisible when reopened quickly ([5c2a6b0](https://github.com/lwouis/alt-tab-macos/commit/5c2a6b0))
+* switching back could land on the wrong window on a busy Mac ([146ae60](https://github.com/lwouis/alt-tab-macos/commit/146ae60))
+* the Little Arc window could show up in the switcher (closes [#6092](https://github.com/lwouis/alt-tab-macos/issues/6092)) ([9d8e2d2](https://github.com/lwouis/alt-tab-macos/commit/9d8e2d2))
+* tiles could flash a red "0" badge when the screens changed ([501d47f](https://github.com/lwouis/alt-tab-macos/commit/501d47f))
+* trial reminders could linger or appear at the wrong time or place ([fd968dc](https://github.com/lwouis/alt-tab-macos/commit/fd968dc))
+* windows with tabs could be duplicated, missing or wrongly selected ([e39ae05](https://github.com/lwouis/alt-tab-macos/commit/e39ae05))
+* with Space Order, some windows could land anywhere in the list ([9cf5414](https://github.com/lwouis/alt-tab-macos/commit/9cf5414))
+
+
+### Features
+
+* align the settings UI more with macOS 27 ([a451baf](https://github.com/lwouis/alt-tab-macos/commit/a451baf))
+* guided setup and shortcut tutorial on first launch ([#5306](https://github.com/lwouis/alt-tab-macos/issues/5306)) ([47a1034](https://github.com/lwouis/alt-tab-macos/commit/47a1034))
+* new app icon and menu bar icons ([18a14fb](https://github.com/lwouis/alt-tab-macos/commit/18a14fb))
+* show only windows or app under the cursor ([#6005](https://github.com/lwouis/alt-tab-macos/issues/6005), closes [#6013](https://github.com/lwouis/alt-tab-macos/issues/6013)) ([5a04450](https://github.com/lwouis/alt-tab-macos/commit/5a04450))
+
+
+### Performance Improvements
+
+* faster display of long titles and faster exit from search ([8454a2b](https://github.com/lwouis/alt-tab-macos/commit/8454a2b))
+
+# [11.8.0](https://github.com/lwouis/alt-tab-macos/compare/v11.7.1...v11.8.0) (2026-09-26)
+
+
+### Bug Fixes
+
+* first tiles could show red shadows and cut-off titles after launch ([e2016d5](https://github.com/lwouis/alt-tab-macos/commit/e2016d5))
+* one tap could jump the selection to the last window (closes [#6075](https://github.com/lwouis/alt-tab-macos/issues/6075)) ([afce67b](https://github.com/lwouis/alt-tab-macos/commit/afce67b))
+* switcher could fail to appear on macOS 27 (closes [#6076](https://github.com/lwouis/alt-tab-macos/issues/6076)) ([cbd8e91](https://github.com/lwouis/alt-tab-macos/commit/cbd8e91))
+* switching order could put Emacs windows last (closes [#6072](https://github.com/lwouis/alt-tab-macos/issues/6072)) ([9883224](https://github.com/lwouis/alt-tab-macos/commit/9883224))
+
+
+### Features
+
+* help discover window search when many windows are open ([81c719b](https://github.com/lwouis/alt-tab-macos/commit/81c719b))
+
+
+### Performance Improvements
+
+* fewer thumbnail captures when changing Spaces or closing ([#6067](https://github.com/lwouis/alt-tab-macos/issues/6067)) ([27ddedd](https://github.com/lwouis/alt-tab-macos/commit/27ddedd))
+* reduce app size ([3fadbee](https://github.com/lwouis/alt-tab-macos/commit/3fadbee))
+* thumbnails refresh up to twice as fast ([#6067](https://github.com/lwouis/alt-tab-macos/issues/6067)) ([806623a](https://github.com/lwouis/alt-tab-macos/commit/806623a))
+
+## [11.7.1](https://github.com/lwouis/alt-tab-macos/compare/v11.7.0...v11.7.1) (2026-09-20)
+
+
+### Bug Fixes
+
+* a Dock badge an app cleared could linger for a second ([5ac5a65](https://github.com/lwouis/alt-tab-macos/commit/5ac5a65))
+* keep the trial menu label fully visible ([3345803](https://github.com/lwouis/alt-tab-macos/commit/3345803))
+* memory use and processor load could grow over time (closes [#6051](https://github.com/lwouis/alt-tab-macos/issues/6051)) ([4c49801](https://github.com/lwouis/alt-tab-macos/commit/4c49801))
+* missing or leftover windows when apps open, hide or quit ([#6034](https://github.com/lwouis/alt-tab-macos/issues/6034)) ([c96702a](https://github.com/lwouis/alt-tab-macos/commit/c96702a)), closes [#6023](https://github.com/lwouis/alt-tab-macos/issues/6023)
+* new window thumbnails may jump while loading (closes [#6054](https://github.com/lwouis/alt-tab-macos/issues/6054)) ([331ab26](https://github.com/lwouis/alt-tab-macos/commit/331ab26))
+* selection and hover could jump while windows change (closes [#6032](https://github.com/lwouis/alt-tab-macos/issues/6032)) ([02152d9](https://github.com/lwouis/alt-tab-macos/commit/02152d9))
+* switcher could offer the window you are already in (closes [#6055](https://github.com/lwouis/alt-tab-macos/issues/6055)) ([95fd3e1](https://github.com/lwouis/alt-tab-macos/commit/95fd3e1))
+* window titles could be outdated or show the app name (closes [#6047](https://github.com/lwouis/alt-tab-macos/issues/6047)) ([b47b52f](https://github.com/lwouis/alt-tab-macos/commit/b47b52f))
+* wrong app in front after returning to a Space (closes [#6036](https://github.com/lwouis/alt-tab-macos/issues/6036)) ([db7e21b](https://github.com/lwouis/alt-tab-macos/commit/db7e21b))
+
+
+### Performance Improvements
+
+* faster switcher updates when windows change ([70fa760](https://github.com/lwouis/alt-tab-macos/commit/70fa760))
+* lower CPU and memory use during bursts of window changes ([8c8d283](https://github.com/lwouis/alt-tab-macos/commit/8c8d283))
+
+# [11.7.0](https://github.com/lwouis/alt-tab-macos/compare/v11.6.1...v11.7.0) (2026-09-17)
+
+
+### Bug Fixes
+
+* a fast alt-tab may land on the wrong window ([4d2342d](https://github.com/lwouis/alt-tab-macos/commit/4d2342d))
+* a tab dragged out to its own window may stay grouped with old tabs ([590d3ae](https://github.com/lwouis/alt-tab-macos/commit/590d3ae))
+* closing all tabs at once may leave a ghost window in the switcher ([2fcb217](https://github.com/lwouis/alt-tab-macos/commit/2fcb217))
+* memory use may grow each time the Settings window is reopened ([68d9ff0](https://github.com/lwouis/alt-tab-macos/commit/68d9ff0))
+* rare crash when AltTab quits on logout or shutdown ([9700787](https://github.com/lwouis/alt-tab-macos/commit/9700787))
+* rare crash when an app opens its first window ([52ff8ad](https://github.com/lwouis/alt-tab-macos/commit/52ff8ad))
+* some tabs may be missing from the switcher after Merge All Windows ([36bbcfa](https://github.com/lwouis/alt-tab-macos/commit/36bbcfa))
+* the first shortcut hold after launch may cycle at the wrong speed ([d393f06](https://github.com/lwouis/alt-tab-macos/commit/d393f06))
+* the macOS force-quit shortcut (⌘⌥⇧⎋) may get disabled or re-enabled ([c99e175](https://github.com/lwouis/alt-tab-macos/commit/c99e175))
+* the switcher may be slow to appear after a long idle ([651fd51](https://github.com/lwouis/alt-tab-macos/commit/651fd51))
+* the switcher's corners may look square on macOS 27 (closes [#5757](https://github.com/lwouis/alt-tab-macos/issues/5757)) ([d2ffc62](https://github.com/lwouis/alt-tab-macos/commit/d2ffc62))
+* windows may show as app icons after waking up (closes [#6031](https://github.com/lwouis/alt-tab-macos/issues/6031)) ([7728197](https://github.com/lwouis/alt-tab-macos/commit/7728197))
+* wrong windows listed or focused during Mission Control on macOS 27 ([357953e](https://github.com/lwouis/alt-tab-macos/commit/357953e))
+* your email may be cut off in the Settings sidebar ([4f35efb](https://github.com/lwouis/alt-tab-macos/commit/4f35efb))
+
+
+### Features
+
+* macOS 12 is now the minimum supported version ([1aa0a7b](https://github.com/lwouis/alt-tab-macos/commit/1aa0a7b))
+
+
+### Performance Improvements
+
+* fewer accessibility calls to web pages and the window manager ([fc72513](https://github.com/lwouis/alt-tab-macos/commit/fc72513))
+* less battery used while AltTab is idle ([02d32d2](https://github.com/lwouis/alt-tab-macos/commit/02d32d2))
+* the switcher opens and refreshes faster ([8be058d](https://github.com/lwouis/alt-tab-macos/commit/8be058d))
+
 ## [11.6.1](https://github.com/lwouis/alt-tab-macos/compare/v11.6.0...v11.6.1) (2026-09-11)
 
 

@@ -4,6 +4,9 @@ import Foundation
 /// Called from App.swift's `onStateChanged` hook after every LicenseManager state transition.
 func syncLicenseCookie(state: LicenseState) {
     guard !LicenseManager.shared.isCommunityBuild else { return }
+    #if DEBUG
+    if QaLifecycle.enabled { return }
+    #endif
     guard let host = URL(string: Endpoints.website)?.host else { return }
     let value: String
     switch state {

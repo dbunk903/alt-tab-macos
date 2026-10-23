@@ -103,7 +103,7 @@ final class TabGroupResolverTests: XCTestCase {
     func testTabCountKeepsACascadedMergedClusterWhole() {
         // Merge All Windows leaves every tab at its PRE-MERGE cascade position — the OS never converges their
         // frames — so the position split (`framePartitions`) put each tab in its own partition and no merged
-        // group could form at all (live QA 2026-07-30). Position is there to separate two WINDOWS
+        // group could form at all (measured live, 2026-07-30). Position is there to separate two WINDOWS
         // that merely share a size, and here AX has already answered that question: the visible declares 3
         // tabs and the cluster holds exactly 3 same-size members, so there is no room for a second window.
         let visible = tw(wid: 1, position: CGPoint(x: 158, y: 158), spaceIds: [1], tabCount: 3)
@@ -394,7 +394,7 @@ final class TabGroupResolverTests: XCTestCase {
     }
 
     func testZeroSizedMergeKeepsThePromotedRepresentative() {
-        // Live QA T-03 (2026-08-29): after Merge All Windows the merged active is 0x0, so normalize promotes
+        // Measured live 2026-08-29: after Merge All Windows the merged active is 0x0, so normalize promotes
         // one absorbed tab to presentable representative — un-tabbed, wearing the Space it was lent. The
         // strict size gate on the borrowed leg can never pass against a 0x0 active, so the very next AX read
         // ejected that representative from its own group and it stood as a second Finder tile. The exact tab
@@ -416,7 +416,7 @@ final class TabGroupResolverTests: XCTestCase {
     }
 
     func testFramelessActiveKeepsThePromotedRepresentative() {
-        // Live QA T-12 (2026-08-31): mid Cmd+T burst the incoming tab is 0x0, so normalize left the previous
+        // Measured live 2026-08-31: mid Cmd+T burst the incoming tab is 0x0, so normalize left the previous
         // tab as the group's presentable representative — un-tabbed and on screen, which no claim path can
         // re-take. The discovery read kept it; the plain `axMainWindow` read that landed in the same
         // millisecond had no `activeIsNewlyDiscovered` and untabbed it, and the burst drew 3 Finder tiles
@@ -594,6 +594,28 @@ final class TabGroupResolverTests: XCTestCase {
             sameAppWindows: [active, tokenSibling, older])
         XCTAssertEqual(m.siblingWids.sorted(), [1, 2, 3])
         XCTAssertEqual(m.toUntabWids, [], "no member of the group being joined is un-tabbed by joining it")
+    }
+
+    func testTokenClaimDoesNotAbsorbTheSiblingsOnScreenRepresentative() {
+        let active = tw(wid: 1, title: "parent", isOrderedIn: true, tabGroupToken: 77)
+        let sibling = tw(wid: 2, spaceIds: [], title: "window title", isTabbed: true,
+                         tabbedSiblingWids: [2, 3], tabGroupToken: 77)
+        let detached = tw(wid: 3, size: CGSize(width: 800, height: 569), position: CGPoint(x: 100, y: 131),
+                          title: "detached", tabbedSiblingWids: [2, 3], isOrderedIn: true, tabGroupToken: 77)
+        let match = TabGroupResolver.matchSiblings(active: active, axTitles: ["parent", "tab title"],
+            sameAppWindows: [active, sibling, detached])
+        XCTAssertEqual(match.siblingWids, [1, 2], "a stale group must not import the detached window indirectly")
+        XCTAssertEqual(match.matchedWids, [2])
+    }
+
+    func testNewTokenClaimIncludesTheOutgoingGroupsOnScreenRepresentative() {
+        let active = tw(wid: 1, size: CGSize(width: 800, height: 569), title: "new", tabGroupToken: 77)
+        let sibling = tw(wid: 2, spaceIds: [], title: "window title", isTabbed: true,
+                         tabbedSiblingWids: [2, 3], tabGroupToken: 77)
+        let outgoing = tw(wid: 3, title: "outgoing", tabbedSiblingWids: [2, 3], isOrderedIn: true)
+        let match = TabGroupResolver.matchSiblings(active: active, axTitles: ["new", "tab one", "tab two"],
+            sameAppWindows: [active, sibling, outgoing], activeIsNewlyDiscovered: true)
+        XCTAssertEqual(match.siblingWids, [1, 2, 3], "a new tab must retain the group during its handover")
     }
 
     func testTokenDoesNotClaimAnOnScreenWindow() {
@@ -809,6 +831,18 @@ final class TabGroupResolverTests: XCTestCase {
         joiner.replacedWid = 9
         let prevRep = tw(wid: 2, spaceIds: [])
         XCTAssertEqual(TabGroupResolver.dragOutVerdict(joiner: joiner, previousRepresentative: prevRep), true)
+    }
+
+    /// Three Finder tabs all titled "Recents": the group was formed from titles before the visible tab was
+    /// matched, so its representative was a background tab. The switch's joiner replaced the visible tab,
+    /// which geometry folded into the group before the check. Read as a drag-out, it split the window into
+    /// two tiles under an open switcher (macOS 15, 2026-10-04).
+    func testAJoinThatReplacedAMemberOfItsOwnGroupIsATabSwitch() {
+        var joiner = tw(wid: 67, spaceIds: [1])
+        joiner.replacedWid = 69
+        let prevRep = tw(wid: 68, size: CGSize(width: 920, height: 436), position: CGPoint(x: 180, y: 101), spaceIds: [])
+        XCTAssertEqual(TabGroupResolver.dragOutVerdict(joiner: joiner, previousRepresentative: prevRep,
+                                                       groupMembers: [67, 68, 69]), false)
     }
 
     // MARK: - dragOutVerdict

@@ -8,8 +8,14 @@ other. The reducer records `unverified`, `alive`, `axElementEnded`, `replacement
 
 `AXUIElementDestroyed` moves the window to `axElementEnded` and requests reconciliation. A fresh element for
 the same wid heals it to `alive`. Independent WindowServer absence, a scoped non-tab AX absence with a retained
-surface, or a positive tab-count shrink may confirm closure. Unknown, other-Space, and incomplete answers
-remain `replacementPending`. The join is time-bounded and late results cannot revive a completed verdict.
+surface, a positive tab-count shrink, or a tab group no published window hosts any more may confirm closure.
+Unknown, other-Space, and incomplete answers remain `replacementPending`. The join is time-bounded and late
+results cannot revive a completed verdict.
+
+While the join runs, a window whose surface was also ordered out is left out of the switcher: to the user it
+is closed already, and an alt-tab right after closing an Electron window must not draw it. One still on screen
+stays. A hidden app also keeps its window: WeChat ends its accessibility element on hide without closing
+the window (#6020). An inconclusive reconciliation restores ordinary filtering.
 
 ## WindowServer surface end
 
@@ -30,5 +36,7 @@ priority or extra same-subsystem query can manufacture that fact.
 
 - **testWindowServerDestroyRetiresTheSurfaceBeforeRemovingIt**
 - **testAxElementEndWaitsForCrossSourceReconciliation**
+- **testAxElementEndHidesTheWindowOnlyOnceItLeftTheScreen**
+- **testHiddenAppElementEndKeepsItsOffScreenWindow**
 - **testAxReplacementHealsWhileConfirmedCloseRemoves**
 - AX reconciliation policy cases live in `AxObserverHealthTests`.

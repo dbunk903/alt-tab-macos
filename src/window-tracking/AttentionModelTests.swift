@@ -202,6 +202,19 @@ final class AttentionModelTests: XCTestCase {
         XCTAssertEqual(name(&state, .app, wid(p1, 1), 3), .recorded(wid(p1, 1)))
     }
 
+    /// #6093: a tab moved to its own window (5) is named while its old group still lists it, so the fact
+    /// lands on the group's tile (1). The user then switches to that group, and the app names 1 itself: a
+    /// different window behind the same tile is a move, or the moved window stays first in the order.
+    func testANewWindowNamedBehindTheTileThatHoldsTheFrontMovesTheFront() {
+        var state = state()
+        _ = AttentionModel.reduce(&state, .frontProcessChanged(p1))
+        XCTAssertEqual(AttentionModel.reduce(&state, .named(.app, observed: wid(p1, 5),
+                                                            representative: wid(p1, 1), seq(2))),
+                       .front(wid(p1, 1)))
+        XCTAssertEqual(name(&state, .app, wid(p1, 1), 3), .front(wid(p1, 1)))
+        XCTAssertEqual(state.focusedWindow[p1]?.observed, wid(p1, 1))
+    }
+
     /// The measured stale-answer race: the app changed its key window, wedged
     /// with that notification queued, and the user clicked a different window. At the unwedge the stale
     /// answer comes out FIRST and the app's report of the click's own outcome comes out LAST, all inside
@@ -213,5 +226,31 @@ final class AttentionModelTests: XCTestCase {
         XCTAssertEqual(name(&state, .click, wid(p1, 9), 3), .front(wid(p1, 9)))
         XCTAssertEqual(name(&state, .app, wid(p1, 9), 4), .recorded(wid(p1, 9)))
         XCTAssertEqual(state.visibleFront, wid(p1, 9))
+    }
+
+    /// The user picked p2's window 7 while p2 last answered window 8. Fronting 8 on the activation would put
+    /// the window they are LEAVING p2 for at the top of the order, one tile from the next summon's default
+    /// pick — and the read that says 7 is already out.
+    func testAnActivationAwaitingAnAnswerNeitherFrontsNorReads() {
+        var state = state()
+        name(&state, .app, wid(p2, 8), 2)
+        name(&state, .app, wid(p1, 1), 3)
+        _ = AttentionModel.reduce(&state, .frontProcessChanged(p1))
+        XCTAssertEqual(AttentionModel.reduce(&state, .frontProcessChangedAwaitingAnswer(p2)), .none)
+        XCTAssertEqual(state.frontProcess, p2)
+        XCTAssertEqual(name(&state, .app, wid(p2, 7), 4), .front(wid(p2, 7)))
+    }
+
+    /// Switching back into the window an app was already on: the answer names the cached window, and it is
+    /// still a move, because the activation before it declined to make one.
+    func testTheAwaitedAnswerMovesTheFrontEvenNamingTheCachedWindow() {
+        var state = state()
+        name(&state, .app, wid(p2, 8), 2)
+        name(&state, .app, wid(p1, 1), 3)
+        _ = AttentionModel.reduce(&state, .frontProcessChanged(p1))
+        _ = AttentionModel.reduce(&state, .frontProcessChangedAwaitingAnswer(p2))
+        XCTAssertEqual(name(&state, .app, wid(p2, 8), 4), .front(wid(p2, 8)))
+        // and the debt is settled: the next repeat of that answer is an ordinary fact again
+        XCTAssertEqual(name(&state, .app, wid(p2, 8), 5), .recorded(wid(p2, 8)))
     }
 }

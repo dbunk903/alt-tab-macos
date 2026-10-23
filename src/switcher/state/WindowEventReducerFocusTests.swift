@@ -94,6 +94,31 @@ final class WindowEventReducerFocusTests: XCTestCase {
         XCTAssertEqual(s.window(Self.reaperMainWid)?.lifecycle, .replacementPending)
     }
 
+    func testAxElementEndHidesTheWindowOnlyOnceItLeftTheScreen() {
+        var s = state([window(Self.reaperMainWid, Self.reaperPid, "Main", order: 0)],
+            frontmost: Self.reaperPid)
+        s.windows[0].isOrderedIn = true
+        _ = WindowEventReducer.reduce(&s, .axElementEnded(wid: Self.reaperMainWid))
+        XCTAssertEqual(s.window(Self.reaperMainWid)?.isClosingOffScreen(appHidden: false), false)
+        _ = WindowEventReducer.reduce(&s, .windowOrderedOut(wid: Self.reaperMainWid, inSpaceTransition: false))
+        XCTAssertEqual(s.window(Self.reaperMainWid)?.isClosingOffScreen(appHidden: false), true)
+        _ = WindowEventReducer.reduce(&s, .axElementReconciled(
+            wid: Self.reaperMainWid, verdict: .replacementFound))
+        XCTAssertEqual(s.window(Self.reaperMainWid)?.isClosingOffScreen(appHidden: false), false)
+    }
+
+    func testHiddenAppElementEndKeepsItsOffScreenWindow() {
+        var s = state([window(Self.reaperMainWid, Self.reaperPid, "Main", order: 0)],
+            frontmost: Self.reaperPid)
+        _ = WindowEventReducer.reduce(&s, .windowOrderedOut(wid: Self.reaperMainWid, inSpaceTransition: false))
+        _ = WindowEventReducer.reduce(&s, .axElementEnded(wid: Self.reaperMainWid))
+        XCTAssertEqual(s.window(Self.reaperMainWid)?.isClosingOffScreen(appHidden: true), false)
+        XCTAssertEqual(s.window(Self.reaperMainWid)?.isClosingOffScreen(appHidden: false), true)
+        _ = WindowEventReducer.reduce(&s, .axElementReconciled(
+            wid: Self.reaperMainWid, verdict: .inconclusive))
+        XCTAssertEqual(s.window(Self.reaperMainWid)?.isClosingOffScreen(appHidden: false), false)
+    }
+
     func testAxReplacementHealsWhileConfirmedCloseRemoves() {
         var s = state([window(Self.reaperMainWid, Self.reaperPid, "Main", order: 0)],
             frontmost: Self.reaperPid)
@@ -357,7 +382,7 @@ final class WindowEventReducerFocusTests: XCTestCase {
     /// a 5x cmd+T burst on Finder mints a wid per tab, each displacing the last before discovery reaches it,
     /// so `pendingGroupInheritance` carries the membership while no group is formed. An AX window-created
     /// answer landed 1.25s into the burst for a wid already handed on, attention admitted it, and with only
-    /// the group check to go on it stood as a second tile for 250ms — the tab escaping its group that QA T-02
+    /// the group check to go on it stood as a second tile for 250ms — the tab escaping its group that the live run
     /// asserts against.
     func testSemanticFocusCarriesAHeldWindowLinkedByTheMintedChain() {
         let incomingWid: CGWindowID = 900

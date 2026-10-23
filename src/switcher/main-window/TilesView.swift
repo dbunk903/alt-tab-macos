@@ -1,6 +1,7 @@
 import Cocoa
 import Carbon.HIToolbox.Events
 import ShortcutRecorder
+import UniformTypeIdentifiers
 
 enum SearchKeyResult {
     case handled
@@ -31,10 +32,14 @@ class TilesView {
         configureSearchField()
         configureNoWindowLabel()
         updateBackgroundView()
-        // TODO: think about this optimization more
-        (1...20).forEach { _ in TilesView.recycledViews.append(TileView()) }
-        Self.updateCachedSizes()
         initialized = true
+        growPoolToCoverWindows()
+        Self.updateCachedSizes()
+    }
+
+    static func growPoolToCoverWindows() {
+        let count = TilePool.tilesToAdd(poolSize: recycledViews.count, windowCount: Windows.list.count, uiIsBuilt: initialized)
+        (0..<count).forEach { _ in recycledViews.append(TileView()) }
     }
 
     static var isSearchModeOn: Bool { searchMode != .off }
@@ -62,9 +67,12 @@ class TilesView {
     /// returned only by timing out after 3.0s, and the whole dismissal sat behind it (#5981). Callers run it
     /// last, behind whatever the user is actually waiting for: the panel hiding, or the re-layout that puts
     /// the unfiltered list back.
-    private static func takeTheCaretFromTheField() {
+    /// `focusingSelectedTile` moves the tile focus into the same deferred turn: handing first responder to the
+    /// tile resigns the field just the same.
+    private static func takeTheCaretFromTheField(focusingSelectedTile: Bool = false) {
         DispatchQueue.main.async {
             guard searchMode == .off else { return } // search restarted meanwhile and owns the field now
+            if focusingSelectedTile && SwitcherSession.current != nil { focusSelectedTileIfPossible() }
             searchField.stringValue = ""
             updateSearchFieldEditability()
         }
@@ -85,8 +93,7 @@ class TilesView {
         clearHover()
         Windows.updateSearchQuery("")
         App.refreshUi(true)
-        focusSelectedTileIfPossible()
-        takeTheCaretFromTheField()
+        takeTheCaretFromTheField(focusingSelectedTile: true)
     }
 
     static func enableSearchEditing() {
@@ -95,6 +102,7 @@ class TilesView {
             case .placeCaretOnly:
                 giveTheFieldTheCaret()
             case .enterEditing:
+                SearchDiscoveryHint.shared.cancel()
                 searchMode = .editing
                 updateSearchFieldEditability()
                 SwitcherSession.current?.forceDoNothingOnRelease = true
@@ -182,17 +190,7 @@ class TilesView {
     }
 
     private static func configureSearchField() {
-        searchField.placeholderString = NSLocalizedString("Search", comment: "")
-        searchField.sendsSearchStringImmediately = true
-        searchField.sendsWholeSearchString = true
-        searchField.bezelStyle = .roundedBezel
-        if #available(macOS 26.0, *) {
-            searchField.controlSize = .extraLarge
-        } else if #available(macOS 13.0, *) {
-            searchField.controlSize = .large
-        } else {
-            searchField.controlSize = .regular
-        }
+        searchField.applySearchStyle()
         searchField.usesSingleLineMode = true
         searchField.target = Self.self
         searchField.action = #selector(Self.searchFieldChanged(_:))
@@ -216,9 +214,8 @@ class TilesView {
     }
 
     private static func clearHover() {
-        guard let session = SwitcherSession.current, let oldHoveredWindowIndex = session.hoveredIndex else { return }
-        session.hoveredIndex = nil
-        TilesView.highlight(oldHoveredWindowIndex)
+        guard let session = SwitcherSession.current, session.hoveredIndex != nil else { return }
+        thumbnailOverView.resetHoveredWindow()
         TilesView.highlight(session.selectedIndex)
     }
 
@@ -385,7 +382,6 @@ class TilesView {
         thumbnailOverView = TileOverView()
         thumbnailOverView.scrollView = scrollView
         lastRowSignature.removeAll()
-        TileView.invalidateTitleAttributesCache()
         cachedSearchBarHeight = nil
         Self.updateCachedSizes()
     }
@@ -449,7 +445,9 @@ class TilesView {
             return leadingSide ? NSMinX($0.frame) < originCenter : NSMaxX($0.frame) > originCenter
         }) ?? iterable.last else { return }
         guard let targetIndex = TilesView.recycledViews.firstIndex(of: targetView) else { return }
-        Windows.updateSelectedAndHoveredWindowIndex(targetIndex)
+        SwitcherSession.current?.performUserSelection {
+            Windows.updateSelectedAndHoveredWindowIndex(targetIndex)
+        }
     }
 
     static func updateItemsAndLayout(_ preservedScrollOrigin: CGPoint?) {
@@ -612,10 +610,10 @@ class TilesView {
             searchField.removeFromSuperview()
         }
         if App.shared.userInterfaceLayoutDirection == .rightToLeft {
-            let croppedWidth = max(0, TilesView.thumbnailsWidth - maxX)
+            let croppedWidth = TileGridLayout.rightToLeftCropOffset(layoutWidth: widthMax, viewportWidth: TilesView.thumbnailsWidth)
             scrollView.documentView!.subviews.forEach { $0.frame.origin.x -= croppedWidth }
         }
-        scrollView.documentView!.frame.size = NSSize(width: maxX, height: maxY)
+        scrollView.documentView!.frame.size = NSSize(width: max(maxX, TilesView.thumbnailsWidth), height: maxY)
         let docSize = scrollView.documentView!.frame.size
         thumbnailOverView.frame = CGRect(origin: .zero, size: docSize)
         thumbnailUnderLayer.frame = CGRect(origin: .zero, size: docSize)
@@ -768,7 +766,9 @@ class TilesDocumentView: FlippedView {
     private var timerResetLocation: NSPoint?
     private var dragAndDropTimer: Timer?
 
+    // periphery:ignore - AppKit private overrides, found by the ObjC runtime rather than called
     @objc func _windowChangedKeyState() {}
+    // periphery:ignore - AppKit private overrides, found by the ObjC runtime rather than called
     @objc func _layoutSubtreeWithOldSize(_ oldSize: NSSize) {}
 
     override func wantsPeriodicDraggingUpdates() -> Bool { false }
@@ -776,7 +776,7 @@ class TilesDocumentView: FlippedView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         // we only handle URLs (i.e. not text, image, or other draggable things)
-        registerForDraggedTypes([NSPasteboard.PasteboardType(kUTTypeURL as String)])
+        registerForDraggedTypes([NSPasteboard.PasteboardType(UTType.url.identifier)])
     }
 
     required init?(coder: NSCoder) {
@@ -806,9 +806,14 @@ class TilesDocumentView: FlippedView {
         let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self]) as? [URL]) ?? []
         guard DragAndDropResolver.canDrop(hasTarget: target != nil, hasWindow: target?.window_ != nil, hasAppBundleURL: appUrl != nil, urlCount: urls.count),
               let appUrl else { return false }
-        let open = try? NSWorkspace.shared.open(urls, withApplicationAt: appUrl, options: [], configuration: [:])
-        if open != nil { App.hideUi() }
-        return open != nil
+        // `openApplication` reports the launch outcome on a background queue, long after AppKit
+        // needs this return value. So the drop is accepted on the guard above, and a failed launch
+        // is only logged.
+        NSWorkspace.shared.open(urls, withApplicationAt: appUrl, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if let error { Logger.error { "drag-and-drop failed to open urls: \(error)" } }
+        }
+        App.hideUi()
+        return true
     }
 
     override func concludeDragOperation(_ sender: NSDraggingInfo?) {

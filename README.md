@@ -14,17 +14,18 @@ The fork uses the distinct bundle identifier `com.dbunk903.alt-tab-macos-communi
 
 ## Maintenance
 
-Current baseline: upstream `v11.6.1`, Community version `11.6.1.1`.
+Current baseline: upstream `v11.10.0`, Community version `11.10.0.1`.
 
 To update, merge a reviewed upstream release tag into the Community branch, retain the
 Community product identity and feature behavior, and increment `CURRENT_PROJECT_VERSION`.
 Run the build and the complete test suite before replacing an installed app:
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test \
-  -project alt-tab-macos.xcodeproj -scheme Test -configuration Debug \
-  -derivedDataPath DerivedData
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer bash ai/test.sh
 ```
+
+`ai/test.sh` first checks that every translated catalog matches the strings extracted from
+source, so Community-only UI strings are plain English literals, not `NSLocalizedString`.
 
 Keep the existing local signing certificate when rebuilding: changing the certificate
 changes the designated requirement and can invalidate macOS privacy grants. Verify the

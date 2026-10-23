@@ -111,7 +111,7 @@ final class TestReducerRunnerTests: XCTestCase {
         XCTAssertEqual(TestReducerRunner(initial: s).violations, [])
     }
 
-    /// Live QA (2026-08-02): "Move Tab to New Window", then the group re-forms around the two members that
+    /// Measured live (2026-08-02): "Move Tab to New Window", then the group re-forms around the two members that
     /// stayed. The exact-set form ungroups the window the user tore out, and ungrouping used to STRIP the
     /// Space the group had lent it. An empty `spaceIds` is the strong phantom signal — "CGS places this
     /// window nowhere" — so we asserted that about a window CGS had had on Space 3 the whole time, and its
@@ -172,6 +172,127 @@ final class TestReducerRunnerTests: XCTestCase {
         XCTAssertEqual(harness.violations, [])
         XCTAssertEqual(harness.state.window(5)?.spaceIds, [100])
         XCTAssertFalse(harness.state.isPhantom(harness.state.window(5)!))
+    }
+
+    /// A new tab opened while AltTab's launch scan is in flight: the scan saw the outgoing tab on screen, and
+    /// its Space removal arrived before discovery. The per-window order-out subscription may not yet exist.
+    /// The stale snapshot must not keep the outgoing tab separate from its group.
+    func testATabBackgroundedBeforeItsDiscoveryLandsJoinsTheGroup() {
+        // The user is in the new tab (101); the outgoing one (100) is behind it.
+        let finderWindow = { (wid: CGWindowID, spaceIds: [UInt64]) in
+            self.window(wid, title: "lwouis", size: CGSize(width: 920, height: 436),
+                        position: CGPoint(x: 391, y: 272), spaceIds: spaceIds, lastFocusOrder: wid == 101 ? 0 : 1)
+        }
+        for sawOrderOut in [false, true] {
+            let harness = TestReducerRunner(initial: state(windows: []))
+            if sawOrderOut { harness.run([.input(.windowOrderedOut(wid: 100, inSpaceTransition: false))]) }
+            harness.run([
+                .input(.spaceMembershipChanged(wid: 101, spaceId: 3, added: true, now: 10.0, inSpaceTransition: false)),
+                .input(.spaceMembershipChanged(wid: 100, spaceId: 3, added: false, now: 10.0, inSpaceTransition: false)),
+                .track(finderWindow(100, [3])),
+                .input(.discoveryLanded(wid: 100, accepted: true, newlyTracked: true, adoptedAsInactiveTab: false,
+                                        queriedSpaceIds: [], isOrderedIn: true, tabTitles: nil, tabGroupToken: nil)),
+                .track(finderWindow(101, [3])),
+                .input(.discoveryLanded(wid: 101, accepted: true, newlyTracked: true, adoptedAsInactiveTab: false,
+                                        queriedSpaceIds: [3], isOrderedIn: true, tabTitles: ["lwouis", "lwouis", "lwouis"],
+                                        tabGroupToken: nil)),
+                .track(finderWindow(99, [])),
+                .input(.discoveryLanded(wid: 99, accepted: true, newlyTracked: true, adoptedAsInactiveTab: true,
+                                        queriedSpaceIds: [], isOrderedIn: false, tabTitles: nil, tabGroupToken: nil)),
+            ])
+            XCTAssertEqual(harness.violations, [])
+            XCTAssertEqual(harness.state.groups.siblingWids(of: 101)?.sorted(), [99, 100, 101])
+            XCTAssertTrue(harness.state.groups.isTabbed(100))
+            XCTAssertEqual(harness.state.window(100)?.isOrderedIn, false)
+        }
+    }
+
+    /// A Cmd+T burst, as logged on macOS 26.6.2: the user's window (100) backgrounds behind the first new tab
+    /// and is held, then that tab (101) backgrounds behind the next one before its own discovery lands.
+    /// Holding 101 too drew two tiles for one window until the group formed.
+    func testASecondTabBackgroundedBeforeDiscoveryIsNotHeldBesideTheFirst() {
+        let finderWindow = { (wid: CGWindowID, spaceIds: [UInt64]) in
+            self.window(wid, title: "Recents", size: CGSize(width: 920, height: 436),
+                        position: CGPoint(x: 162, y: 117), spaceIds: spaceIds, lastFocusOrder: 0)
+        }
+        let harness = TestReducerRunner(initial: state(windows: [finderWindow(100, [3])]))
+        harness.run([
+            .input(.windowCreated(wid: 101, now: 10.0, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 101, spaceId: 3, added: true, now: 10.0, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 100, spaceId: 3, added: false, now: 10.0, inSpaceTransition: false)),
+            .input(.windowCreated(wid: 102, now: 10.12, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 102, spaceId: 3, added: true, now: 10.12, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 101, spaceId: 3, added: false, now: 10.12, inSpaceTransition: false)),
+            .track(finderWindow(101, [])),
+            .input(.discoveryLanded(wid: 101, accepted: true, newlyTracked: true, adoptedAsInactiveTab: false,
+                                    queriedSpaceIds: [], isOrderedIn: false, tabTitles: nil, tabGroupToken: nil)),
+        ])
+        XCTAssertEqual(harness.violations, [])
+        XCTAssertEqual(harness.state.held, [100], "trace: \(harness.trace)")
+    }
+
+    /// A Cmd+T burst, as logged on macOS 27: a middle tab's discovery lands after the burst's last tab has
+    /// been discovered and is already drawn at the same frame. Holding the late tab, ungrouped, drew a second
+    /// tile until the next release check.
+    func testATabDiscoveredAfterItsReplacementIsDrawnIsNotHeld() {
+        let finderWindow = { (wid: CGWindowID, spaceIds: [UInt64]) in
+            self.window(wid, title: "lwouis", size: CGSize(width: 812, height: 452),
+                        position: CGPoint(x: 449, y: 429), spaceIds: spaceIds, lastFocusOrder: 0)
+        }
+        let harness = TestReducerRunner(initial: state(windows: [finderWindow(100, [3])]))
+        harness.run([
+            .input(.windowCreated(wid: 101, now: 10.0, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 101, spaceId: 3, added: true, now: 10.0, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 100, spaceId: 3, added: false, now: 10.0, inSpaceTransition: false)),
+            .input(.windowCreated(wid: 102, now: 10.5, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 102, spaceId: 3, added: true, now: 10.5, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 101, spaceId: 3, added: false, now: 10.5, inSpaceTransition: false)),
+            .input(.windowCreated(wid: 103, now: 11.0, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 103, spaceId: 3, added: true, now: 11.0, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 102, spaceId: 3, added: false, now: 11.0, inSpaceTransition: false)),
+            .track(finderWindow(103, [3])),
+            .input(.discoveryLanded(wid: 103, accepted: true, newlyTracked: true, adoptedAsInactiveTab: false,
+                                    queriedSpaceIds: [3], isOrderedIn: true, tabTitles: ["lwouis", "lwouis", "lwouis", "lwouis"],
+                                    tabGroupToken: nil)),
+            .input(.holdReleaseCheck(wid: 100, attempt: 0)),
+            .track(finderWindow(101, [])),
+            .input(.discoveryLanded(wid: 101, accepted: true, newlyTracked: true, adoptedAsInactiveTab: false,
+                                    queriedSpaceIds: [], isOrderedIn: false, tabTitles: nil, tabGroupToken: nil)),
+        ])
+        XCTAssertEqual(harness.violations, [])
+        XCTAssertFalse(harness.state.held.contains(101), "trace: \(harness.trace)")
+        XCTAssertEqual(harness.state.groups.siblingWids(of: 103)?.sorted(), [100, 101, 103])
+    }
+
+    /// Two same-size windows of one app, the bottom one's background tabs filed under the top one because
+    /// their frozen origin is where the top one now sits. Switching to one of those tabs in the
+    /// bottom window groups it with the bottom window's outgoing tab, and the union must not follow the
+    /// wrong link into the top window, which is still on screen at its own frame: it would be hidden as a tab.
+    func testALinkToAWindowShownElsewhereIsNotFollowedIntoTheGroup() {
+        let size = CGSize(width: 1000, height: 440)
+        func finderWindow(_ wid: CGWindowID, y: CGFloat, onScreen: Bool, focus: Int) -> TrackedWindow {
+            var w = window(wid, title: "lwouis", size: size, position: CGPoint(x: 80, y: y),
+                           spaceIds: onScreen ? [3] : [], lastFocusOrder: focus)
+            w.isOrderedIn = onScreen
+            return w
+        }
+        var s = state(windows: [finderWindow(20, y: 600, onScreen: true, focus: 0),
+                                finderWindow(10, y: 80, onScreen: true, focus: 1),
+                                finderWindow(11, y: 80, onScreen: false, focus: 2),
+                                finderWindow(12, y: 80, onScreen: false, focus: 3)])
+        s.formGroup([10, 11, 12], representative: 10, reason: "test")
+        let harness = TestReducerRunner(initial: s)
+        harness.run([
+            .input(.spaceMembershipChanged(wid: 11, spaceId: 3, added: true, now: 10.0, inSpaceTransition: false)),
+            .input(.windowOrderedOut(wid: 20, inSpaceTransition: false)),
+            .input(.spaceMembershipChanged(wid: 20, spaceId: 3, added: false, now: 10.0, inSpaceTransition: false)),
+            .input(.windowOrderedIn(wid: 11, now: 10.0, inSpaceTransition: false)),
+            .input(.windowServerStateRead([WsWindowSnapshot(wid: 11, position: CGPoint(x: 80, y: 600), size: size,
+                                                            isFullscreen: false, isVisible: true)])),
+        ])
+        XCTAssertFalse(harness.state.groups.siblingWids(of: 11)?.contains(10) ?? false)
+        XCTAssertFalse(harness.state.isTabbed(harness.state.window(10)!))
+        XCTAssertFalse(harness.state.isPhantom(harness.state.window(10)!))
     }
 
     /// rec27 (2026-07-18, `tabdiag_rec27_fullscreen_burst_flicker.log` @ 19:36:51): bursting ⌘T inside a
@@ -300,7 +421,7 @@ final class TestReducerRunnerTests: XCTestCase {
         }, "merged two windows via the time-based pairing: \(harness.trace)")
     }
 
-    /// Reported live (2026-07-22 QA): on a FULLSCREEN Finder window, switching the visible tab to "Movies"
+    /// Reported live (2026-07-22): on a FULLSCREEN Finder window, switching the visible tab to "Movies"
     /// then immediately opening the switcher showed the PREVIOUS tab; closing and reopening fixed it. A
     /// fullscreen switch to a REUSED background wid reaches physical discovery with no promotion attached —
     /// no 808, no create, and (the wid untracked at its Space-join) no `pendingFocusPromotion` — so the
@@ -408,6 +529,150 @@ final class TestReducerRunnerTests: XCTestCase {
         XCTAssertEqual(harness.state.window(20)?.tabCount, 0)
     }
 
+    func testParentTabReadKeepsTheDetachedWindowAsTheNextSwitchTarget() {
+        var parent = window(20, title: "parent", spaceIds: [3], lastFocusOrder: 0)
+        let background = window(21, title: "window title", lastFocusOrder: 3)
+        var detached = window(22, title: "detached", size: CGSize(width: 757, height: 552),
+                              position: CGPoint(x: 683, y: 132), spaceIds: [3], lastFocusOrder: 1)
+        let browser = window(23, pid: 600, spaceIds: [3], lastFocusOrder: 2)
+        parent.isOrderedIn = true
+        detached.isOrderedIn = true
+        detached.alpha = 0
+        detached.tabGroupObservation = .standalone
+        var s = state(windows: [parent, detached, browser, background])
+        s.apps[600] = TrackedApp(state: ApplicationState(pid: 600, bundleIdentifier: "com.brave.Browser",
+            localizedName: "Brave Browser", isHidden: false))
+        s.formGroup([21, 22], representative: 22, reason: "fixture")
+        s.groups.recordToken(42, for: 21)
+        s.groups.recordToken(42, for: 22)
+        let focusEffects = WindowEventReducer.reduce(&s, .attentionCommitted(wid: 22, observed: 22, at: 1))
+        let refresh = ReducerEffect.queryWindowServerState(wids: [22])
+        XCTAssertTrue(focusEffects.contains(refresh), "the detached window's animation-time alpha needs a fresh read")
+        if focusEffects.contains(refresh) {
+            _ = WindowEventReducer.reduce(&s, .windowServerStateRead([
+                WsWindowSnapshot(wid: 22, position: detached.position!, size: detached.size!,
+                    isFullscreen: false, isVisible: true, isMinimized: false, alpha: 1),
+            ]))
+        }
+        _ = WindowEventReducer.reduce(&s, .attentionCommitted(wid: 20, observed: 20, at: 2))
+        _ = WindowEventReducer.reduce(&s, .titleAndTabsRead(wid: 20,
+            tabGroup: .group(titles: ["parent", "tab title"], token: 42),
+            reconcileTabs: true, changedSoFar: false))
+        XCTAssertEqual(s.groups.siblingWids(of: 20)?.sorted(), [20, 21])
+        XCTAssertNil(s.groups.groupId(of: 22))
+        let switchable = s.windows.filter { !s.isTabbed($0) && !s.isPhantom($0) }
+            .sorted { $0.lastFocusOrder < $1.lastFocusOrder }
+        XCTAssertEqual(switchable.compactMap { $0.wid }, [20, 22, 23])
+        XCTAssertEqual(TestReducerRunner(initial: s).violations, [])
+    }
+
+    private func activeTabTornIntoWindowState() -> TrackedWindowState {
+        let size = CGSize(width: 920, height: 436)
+        var escaped = window(20, title: "Escaped", size: size, position: CGPoint(x: 550, y: 520),
+                             spaceIds: [3], lastFocusOrder: 0)
+        var remaining = window(21, title: "Remaining", size: size, position: CGPoint(x: 507, y: 456),
+                               spaceIds: [3], lastFocusOrder: 1)
+        var background = window(22, title: "Background", size: size, position: CGPoint(x: 507, y: 456),
+                                spaceIds: [3], spaceIsBorrowed: true, lastFocusOrder: 2)
+        escaped.tabCount = 3
+        remaining.tabCount = 3
+        background.tabCount = 3
+        escaped.isOrderedIn = true
+        escaped.spaceMembershipObservation = .known([3])
+        remaining.isOrderedIn = true
+        remaining.spaceMembershipObservation = .known([3])
+        let observation = TabGroupObservation.group(titles: ["Escaped", "Remaining", "Background"], token: 42)
+        escaped.tabGroupObservation = observation
+        remaining.tabGroupObservation = observation
+        background.tabGroupObservation = observation
+        var s = state(windows: [escaped, remaining, background])
+        s.formGroup([20, 21, 22], representative: 20, reason: "fixture")
+        // Until the split verdict, the second ordered-in member is the sanctioned drag-out transition.
+        s.held.insert(21)
+        return s
+    }
+
+    /// T-06 live shape: dragging the selected Finder tab out leaves TWO ordered-in windows on the same
+    /// Space. The selected wid reports a completed standalone AX read, but the old nil policy retained its
+    /// three-member group forever. Two settled, distinct frames confirm that this is not a transient tab
+    /// switch, so the escaped window must regain its own tile.
+    func testStandaloneActiveTabAtASecondPhysicalFrameLeavesItsOldGroup() {
+        let harness = TestReducerRunner(initial: activeTabTornIntoWindowState())
+        harness.run([
+            .input(.titleAndTabsRead(wid: 20, tabGroup: .standalone,
+                                     reconcileTabs: true, changedSoFar: false)),
+            .input(.standaloneTabCheck(wid: 20, siblingWid: 21, attempt: 0)),
+            .input(.standaloneTabCheck(wid: 20, siblingWid: 21, attempt: 1)),
+        ])
+        XCTAssertEqual(harness.violations, [], "convergence: \(harness.trace)")
+        XCTAssertNil(harness.state.groups.groupId(of: 20), "the torn-out window needs its own tile")
+        XCTAssertEqual(harness.state.groups.siblingWids(of: 21)?.sorted(), [21, 22])
+        XCTAssertEqual(harness.state.window(20)?.tabCount, 0)
+        XCTAssertTrue(harness.trace.contains { $0.contains("standalone split confirmed #20") })
+    }
+
+    /// The same tear-out, from the state a real one is actually in (captured live, T-06 2026-09-17). Two
+    /// facts the fixture above did not have, each of which alone kept the group whole:
+    /// - the escaped tab was DISPLACED before it was dragged out, so the read that followed the
+    ///   displacement already recorded it standalone (only the selected tab exposes a tab bar), and the
+    ///   read reporting the tear-out is therefore not a group→standalone edge;
+    /// - it still wears `spaceIsBorrowed`, because every pass that keeps a group coherent re-applies that
+    ///   annotation to the members, while CGS places the window on a Space in its own right.
+    func testStandaloneAnswerSplitsEvenWhenTheWindowWasAlreadyRecordedStandalone() {
+        var initial = activeTabTornIntoWindowState()
+        if let i = initial.windowIndex(20) {
+            initial.windows[i].tabGroupObservation = .standalone
+            initial.windows[i].spaceIsBorrowed = true
+        }
+        let harness = TestReducerRunner(initial: initial)
+        harness.run([
+            .input(.titleAndTabsRead(wid: 20, tabGroup: .standalone,
+                                     reconcileTabs: true, changedSoFar: false)),
+            .input(.standaloneTabCheck(wid: 20, siblingWid: 21, attempt: 0)),
+            .input(.standaloneTabCheck(wid: 20, siblingWid: 21, attempt: 1)),
+        ])
+        XCTAssertEqual(harness.violations, [], "convergence: \(harness.trace)")
+        // The arming is the half the old gates suppressed, so it is asserted on its own: the two timer
+        // inputs below are hand-fed and would split the group whether or not anything armed them.
+        XCTAssertTrue(harness.trace.contains { $0.contains("standalone #20 peer=#21") })
+        XCTAssertNil(harness.state.groups.groupId(of: 20), "the torn-out window needs its own tile")
+        XCTAssertEqual(harness.state.groups.siblingWids(of: 21)?.sorted(), [21, 22])
+        XCTAssertTrue(harness.trace.contains { $0.contains("standalone split confirmed #20") })
+    }
+
+    /// An INACTIVE tab answers standalone on every read and must never arm the split: it is ordered out,
+    /// which is the physical fact that separates it from a window that escaped its group.
+    func testStandaloneAnswerFromAnOrderedOutTabArmsNothing() {
+        var initial = activeTabTornIntoWindowState()
+        if let i = initial.windowIndex(20) { initial.windows[i].isOrderedIn = false }
+        let harness = TestReducerRunner(initial: initial)
+        harness.run([
+            .input(.titleAndTabsRead(wid: 20, tabGroup: .standalone,
+                                     reconcileTabs: true, changedSoFar: false)),
+        ])
+        XCTAssertEqual(harness.violations, [], "convergence: \(harness.trace)")
+        XCTAssertEqual(harness.state.groups.siblingWids(of: 20)?.sorted(), [20, 21, 22])
+        XCTAssertTrue(harness.trace.contains { $0.contains("standalone #20 peer=none") })
+    }
+
+    /// A tab switch can briefly answer standalone too. If AX names the group again before the physical
+    /// confirmation fires, that newer answer wins and membership remains intact.
+    func testTransientStandaloneAnswerCannotSplitARecoveredTabGroup() {
+        let harness = TestReducerRunner(initial: activeTabTornIntoWindowState())
+        harness.run([
+            .input(.titleAndTabsRead(wid: 20, tabGroup: .standalone,
+                                     reconcileTabs: true, changedSoFar: false)),
+            .input(.standaloneTabCheck(wid: 20, siblingWid: 21, attempt: 0)),
+            .input(.titleAndTabsRead(wid: 20,
+                                     tabGroup: .group(titles: ["Escaped", "Remaining", "Background"], token: 42),
+                                     reconcileTabs: true, changedSoFar: false)),
+            .input(.standaloneTabCheck(wid: 20, siblingWid: 21, attempt: 1)),
+        ])
+        XCTAssertEqual(harness.violations, [], "convergence: \(harness.trace)")
+        XCTAssertEqual(harness.state.groups.siblingWids(of: 20)?.sorted(), [20, 21, 22])
+        XCTAssertFalse(harness.trace.contains { $0.contains("standalone split confirmed") })
+    }
+
     /// nil-titles path: a group shrinks only on a POSITIVE signal.
     func testTitlesThatNameNothingKeepTheGroup() {
         var s = TrackedWindowState()
@@ -460,9 +725,10 @@ final class TestReducerRunnerTests: XCTestCase {
 
     /// #5785, the stuck switcher: two alt-tabs in a row into the SAME app, 219ms apart (log2). The first is a
     /// cross-app activation, the second a switch inside the app that is already frontmost — which produces no
-    /// activation at all, so AltTab naming its own target is the only thing that says the user moved. Since
-    /// re-focusing an already-focused window emits nothing either, a second switch that goes unheard is never
-    /// corrected, and every later alt-tab lands on the window the user is already in.
+    /// activation at all, so the app's answer (its AX focus notification, or the read AltTab makes after its
+    /// own focus) is the only thing that says the user moved. Since re-focusing an already-focused window
+    /// emits nothing either, a second switch that goes unheard is never corrected, and every later alt-tab
+    /// lands on the window the user is already in.
     func testTwoAltTabsIntoTheSameAppBothMoveTheOrder() {
         let chromeA = window(100, spaceIds: [3], lastFocusOrder: 1)
         let chromeB = window(101, spaceIds: [3], lastFocusOrder: 2)
@@ -472,12 +738,12 @@ final class TestReducerRunnerTests: XCTestCase {
             localizedName: "WeChat", isHidden: false), isActive: true)
         let harness = TestReducerRunner(initial: s)
         harness.run([
-            // alt-tab 1: AltTab focuses Chrome's window A, so its activation carries the known target
+            // alt-tab 1: AltTab focuses Chrome's window A; the activation arrives, then Chrome names A
             .setFrontmost(pid: 500),
-            .input(.appActivated(pid: 500, now: 10.0, altTabTargetWid: 100)),
+            .input(.appActivated(pid: 500, now: 10.0)),
             .input(.attentionCommitted(wid: 100, observed: 100, at: 10.0)),
-            // alt-tab 2, a beat later: AltTab focuses window B inside the app that is already frontmost, so
-            // our own switch names it. No activation follows, and the 808 it produces is not attention.
+            // alt-tab 2, a beat later: AltTab focuses window B inside the app that is already frontmost, and
+            // Chrome names B. No activation follows, and the 808 it produces is not attention.
             .input(.attentionCommitted(wid: 101, observed: 101, at: 10.219)),
         ])
         XCTAssertEqual(harness.violations, [])
@@ -689,7 +955,7 @@ final class TestReducerRunnerTests: XCTestCase {
     /// A minted tab arrives wearing the frame it had as a BACKGROUND tab, and nothing will correct it: the
     /// order-in that moved it onto its parent's frame fires before we ever subscribe to that wid, and a
     /// background tab gets no geometry events. So the group formation has to ask the WindowServer, exactly as
-    /// the tracked half of the same handover does on `joinedSpace`. Live QA T-20 (2026-08-29): clicking a
+    /// the tracked half of the same handover does on `joinedSpace`. Measured live (2026-08-29): clicking a
     /// background window's tab fronted that window, and its new active tab still sat at the OTHER window's
     /// cascade position — a frame every geometry rule then reasons from.
     func testMintedTabSwitchRefreshesTheIncomingFrameFromTheWindowServer() {
@@ -711,7 +977,7 @@ final class TestReducerRunnerTests: XCTestCase {
         ])
         XCTAssertEqual(harness.state.groups.siblingWids(of: 900)?.sorted(), [100, 101, 900])
         let asked = harness.pendingRequests.contains {
-            if case .queryWindowServerState(let wids, _) = $0 { return wids.contains(900) && wids.contains(100) }
+            if case .queryWindowServerState(let wids) = $0 { return wids.contains(900) && wids.contains(100) }
             return false
         }
         XCTAssertTrue(asked, "the minted tab's frame was never re-read from the WindowServer")
@@ -774,7 +1040,7 @@ final class TestReducerRunnerTests: XCTestCase {
     /// **The handover names a representative; it must not shrink the group.** When the app's AXTabGroup
     /// titles land in the same `discoveryLanded` as the mint, they group the incoming tab with every tab of
     /// the window — and `formGroup` is exact-set, so re-forming from the inherited pair evicted the rest.
-    /// Live QA C-10 (2026-09-04): a tab opened while the cold scan was still running turned one 4-tab Finder
+    /// Measured live (2026-09-04): a tab opened while the cold scan was still running turned one 4-tab Finder
     /// window into two tiles, because `axTitles` formed [900, 100, 101, 102] and the handover immediately
     /// split it back into [900, 100].
     func testMintedTabSwitchKeepsTheTabsTheTitlesAlreadyGrouped() {
@@ -858,7 +1124,7 @@ final class TestReducerRunnerTests: XCTestCase {
     /// in place and reports nothing changed. The reducer then emits no log and, worse, no `.refreshUi`: the
     /// order really did change and the open switcher keeps drawing the old one.
     ///
-    /// Live evidence, 2026-08-25 QA run: an app's process reordered the MRU front onto a Finder window with no
+    /// Live evidence, 2026-08-25: an app's process reordered the MRU front onto a Finder window with no
     /// `zOrder seed reordered` line anywhere in its debug log — the change was visible only in telemetry.
     /// Three investigations dead-ended on that silence.
     func testZOrderReportsWhatItMovedOnAColdModel() {

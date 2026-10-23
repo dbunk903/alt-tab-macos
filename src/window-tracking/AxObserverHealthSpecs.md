@@ -59,7 +59,9 @@ decisions, and cancelling the generation synchronously on teardown.
   begins, so stale sources remain invalid.
 - Frontmost, new-window, dirty-semantics, wake, unlock, successful AX call, and low-frequency tick are bounded
   recovery triggers. They respect the next retry time except that a real successful AX call proves liveness and
-  may recover immediately.
+  may recover immediately. The low-frequency tick is armed only while an observer or a capability waits out a
+  cooldown (`AxObserverHealthState.awaitsRecovery`, `testRecoveryTickIsOwedOnlyWhileSomethingWaitsOutACooldown`); with
+  every app healthy, nothing is scheduled.
 
 ## Window-node end reconciliation
 
@@ -69,8 +71,12 @@ window. The reducer moves the window through `axElementEnded` and joins two sepa
 - a fresh AX lookup can heal the cached element in place;
 - WindowServer absence confirms that the physical surface ended;
 - a retained surface plus a completed current-Space AX absence confirms a non-tab semantic close;
-- tabs require a positive reduction from the last completed tab count, and other-Space or unknown-Space
-  windows remain `replacementPending` because the AX query did not cover them.
+- tabs require positive evidence: a still-published sibling whose tab bar lost a tab, or no published window
+  on a Space the group was on carrying the group's `AXTabGroup` identity any more (a whole-group close, where
+  Finder retains the last surface and never destroys it). Other-Space or unknown-Space windows remain
+  `replacementPending` because the AX query did not cover them.
+- a hidden app's AX absence is never a close: WeChat ends its window's element and stops publishing it on ⌘H
+  while the surface stays (#6020). Only WindowServer absence can condemn it until the app is shown again.
 
 The join has a timeout. A found replacement or physical absence can still decide from partial evidence;
 every other partial result stays inconclusive rather than turning silence into closure.

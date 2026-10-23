@@ -56,7 +56,7 @@ enum WindowEventReducer {
             // rejected on size and re-discovered from its first move/resize (see `.windowMovedOrResized`). A
             // window created on another Space (discoverWindow's current-Space acquisition can't reach it) is
             // picked up by the next switcher-show full rescan.
-            return [.discoverWindow(wid: wid, throttled: false)]
+            return [.discoverWindow(wid: wid)]
         case .windowDestroyed(let wid):
             state.pendingFocusPromotion.removeValue(forKey: wid)
             state.recentlyCreated.remove(wid)
@@ -116,7 +116,7 @@ enum WindowEventReducer {
             // mid-transition, so a transient empty read would wrongly dissolve the tab
             // group and strand its inactive tabs as phantoms (the fullscreen-tab
             // disappearance). Order-out never changes tab membership anyway.
-            return orderedOutEffects + [.probeWindowLiveness(wid), .queryWindowServerState(wids: [wid], throttled: false),
+            return orderedOutEffects + [.probeWindowLiveness(wid), .queryWindowServerState(wids: [wid]),
                     .readTitleAndTabs(wid: wid, readTabs: false)]
         case .windowFocused(let wid, _):
             return windowFocused(&state, wid: wid)
@@ -127,7 +127,7 @@ enum WindowEventReducer {
             return spaceTransitionStarted(&state)
         case .spaceChangeSettled:
             return spaceChangeSettled(&state)
-        case .appActivated(let pid, _, _):
+        case .appActivated(let pid, _):
             return appActivated(&state, pid: pid)
         case .discoveryLanded(let wid, let accepted, let newlyTracked, let adoptedAsInactiveTab,
                               let spaceMembership, let isOrderedIn, let tabGroup):
@@ -138,10 +138,6 @@ enum WindowEventReducer {
             return titleAndTabsRead(&state, wid: wid, tabGroup: tabGroup,
                 reconcileTabs: reconcileTabs, changedSoFar: changedSoFar)
         case .axFocusedWindowRead:
-            return []
-        case .altTabFocusedWindowInFrontmostApp:
-            // Our own switch into the app that is already frontmost. It names its target, so it reaches the
-            // order through `AttentionDriver` like every other namer.
             return []
         case .axFocusedWindowReadFailed:
             // The app did not answer. `AttentionDriver` records the silence so the read it issued stops
@@ -192,6 +188,8 @@ enum WindowEventReducer {
             return holdReleaseCheck(&state, wid: wid, attempt: attempt)
         case .dragOutCheck(let wid, let previousRepWid, let attempt):
             return dragOutCheck(&state, wid: wid, previousRepWid: previousRepWid, attempt: attempt)
+        case .standaloneTabCheck(let wid, let siblingWid, let attempt):
+            return standaloneTabCheck(&state, wid: wid, siblingWid: siblingWid, attempt: attempt)
         }
     }
 
@@ -214,8 +212,8 @@ enum WindowEventReducer {
     }
 
     /// moved/resized/ordered-in. Tracked → refresh just that window's WindowServer facts (geometry,
-    /// fullscreen) from a WS query, NOT an AX read; coalesced per-wid so a resize drag collapses to ≤1
-    /// query/200ms. An order-in also re-reads kAXMinimized (de-minimize has no dedicated WS event) but does
+    /// fullscreen) from a WS query, NOT an AX read; one active query plus a batched follow-up.
+    /// An order-in also re-reads kAXMinimized (de-minimize has no dedicated WS event) but does
     /// NOT reconcile tabs: an order-in during a fullscreen or Space transition reports the AXTabGroup
     /// inconsistently, and a transient empty read would dissolve the group and strand its inactive tabs as
     /// phantoms (the fullscreen-tab disappearance). Untracked → mutable physical or semantic evidence may
@@ -227,7 +225,7 @@ enum WindowEventReducer {
         // and mirrors the WindowServer's own on-screen bit rather than accumulating our interpretation of it.
         _ = orderedIn && state.carried.offScreen.remove(wid) != nil
         if state.window(wid) != nil {
-            var effects: [ReducerEffect] = [.queryWindowServerState(wids: [wid], throttled: true)]
+            var effects: [ReducerEffect] = [.queryWindowServerState(wids: [wid])]
             // An order-in IS the ordered-in bit turning on, so it is recorded here rather than waiting for the
             // batched query the effect above schedules — tab-grouping runs on this pass. Only on the order-in:
             // this function also serves 806/807 move/resize (`orderedIn: false` there, meaning "not an
@@ -248,7 +246,7 @@ enum WindowEventReducer {
                 // `showMinimizedWindows == .showAtTheEnd` it is stranded at the very back of the list until
                 // some later show happens to fix it (the reported "the queue flashed and the window
                 // appeared"). Restoring the same window through AX instead does NOT show this: there the flag
-                // flips in ~35ms, which is why the AX-driven QA paths never caught it.
+                // flips in ~35ms, which is why the AX-driven paths never caught it.
                 //
                 // Deriving it from the event needs no timing at all: a minimized window is off-screen by
                 // definition, and the OS never orders one in for any other reason — a Space re-show brings
@@ -292,15 +290,15 @@ enum WindowEventReducer {
         // The same in-app raise, for a window we do not track YET. An app that hides its window instead of
         // closing it (WeChat to the tray) has that window removed from the model, keeps the CGWindow, and on
         // reopen the OS re-shows the SAME wid: no create event, no 808, just this order-in. Discovery then
-        // takes ~80ms, and if the user alt-tabs inside that gap the window used to land at the very BACK of
-        // the MRU, behind even the windowless placeholders (#5785, Weixin on the last tile). Remember the
-        // signal with the time it happened so discovery can place it where it belongs. `requirePid` because
-        // the frontmost-app test above cannot run yet: an untracked wid has no pid, so we keep the pid that
-        // was frontmost at this instant and let discovery confirm the window is that app's.
+        // takes ~80ms, and if the user alt-tabs inside that gap the window lands at the very BACK of the
+        // MRU, behind even the windowless placeholders (#5785, Weixin on the last tile). Remember the signal
+        // with the time it happened so discovery can place it where it belongs. The frontmost pid is carried
+        // along because the frontmost-app test above cannot run yet: an untracked wid has no pid, so we keep
+        // whoever was frontmost at this instant and let discovery confirm the window is that app's.
         if state.pendingFocusPromotion[wid] == nil, let frontmostPid = state.frontmostPid {
             state.pendingFocusPromotion[wid] = .circumstantial(at: now, frontmostPid: frontmostPid)
         }
-        return [.discoverWindow(wid: wid, throttled: true)]
+        return [.discoverWindow(wid: wid)]
     }
 
     /// **An 808 is not attention.** Measured across twelve scenarios: the WindowServer never names a window
@@ -317,8 +315,38 @@ enum WindowEventReducer {
 
     /// An 808 for a wid we do not track yet is not attention, but it IS evidence the window exists: discover
     /// just it, rather than a whole inventory.
+    // periphery:ignore:parameters state - keeps the reducer's uniform signature
     private static func untrackedWindowFocused(_ state: inout TrackedWindowState, wid: CGWindowID) -> [ReducerEffect] {
-        [.discoverWindow(wid: wid, throttled: false)]
+        [.discoverWindow(wid: wid)]
+    }
+
+    /// The same hold `spaceMembershipChanged` gives a tracked tab leaving its Space, for one that left while
+    /// still untracked: its discovery lands in the gap before its replacement's, and without the hold the
+    /// window shows no tile until then (`testATabBackgroundedBeforeItsDiscoveryLandsJoinsTheGroup`). A discovery
+    /// landing after its replacement is already drawn has no gap left to cover
+    /// (`testATabDiscoveredAfterItsReplacementIsDrawnIsNotHeld`).
+    private static func holdThroughDiscoveryIfReplaced(_ state: inout TrackedWindowState,
+                                                       wid: CGWindowID) -> [ReducerEffect] {
+        guard let window = state.window(wid), !anotherTabIsHeld(state, window),
+              !TabGroupResolver.hasPresentableReplacement(for: state.tabWindow(window),
+                  among: state.windows.filter { $0.pid == window.pid && $0.wid != nil }.map { state.tabWindow($0) }),
+              TabGroupResolver.shouldHoldVisibleThroughDiscovery(
+                  isTabbed: state.isTabbed(window), becomesSpaceless: true,
+                  hadRecentWindowCreate: state.now - state.carried.lastWindowCreatedAt < recentPairingWindow,
+                  hadRecentUntrackedSpaceJoin:
+                      state.now - state.carried.lastUntrackedVisibleSpaceJoinAt < recentPairingWindow) else { return [] }
+        state.held.insert(wid)
+        return [.log("hold-visible #\(wid) (removed before discovery)"), .scheduleHoldReleaseCheck(wid: wid, attempt: 0)]
+    }
+
+    /// A hold keeps ONE tile through a handover. A Cmd+T burst backgrounds several tabs before any of them is
+    /// grouped, and holding each drew one tile per held tab until the group formed
+    /// (`testASecondTabBackgroundedBeforeDiscoveryIsNotHeldBesideTheFirst`). Tabs of one window share its size.
+    private static func anotherTabIsHeld(_ state: TrackedWindowState, _ window: TrackedWindow) -> Bool {
+        guard let size = window.size else { return false }
+        return state.held.contains { wid in
+            wid != window.wid && state.window(wid).map { $0.pid == window.pid && $0.size == size } ?? false
+        }
     }
 
     /// Closing the window that holds MRU slot 0 hands the front to whoever held slot 1 — which can belong to
@@ -357,6 +385,11 @@ enum WindowEventReducer {
         effects += inheritHeldGroupAtAttention(&state, target: target)
         effects += applyFocusAndBump(&state, wid: target, at: at, .attentionReducer)
         normalizeGroupVisibility(&state, into: &effects)
+        // A detach animation can leave alpha zero cached after the window becomes key. Attention invalidates
+        // the in-flight visibility read, so request its replacement without inventing an opaque alpha.
+        if state.window(target)?.alpha == 0 {
+            effects.append(.queryWindowServerState(wids: [target]))
+        }
         return effects
     }
 
@@ -397,7 +430,7 @@ enum WindowEventReducer {
     /// the membership down (`inheritance #a → #b`), so `siblingWids` says nothing for the whole burst. A chain
     /// member adopted early — an AX window-created answer lands mid-burst and attention admits the wid — then
     /// stands as a SECOND TILE until the burst's last mint is discovered and forms the group: a tab visibly
-    /// escapes its group (QA T-02, measured 2026-09-10, 250ms of two tiles during a 5x cmd+T on Finder).
+    /// escapes its group (measured live 2026-09-10, 250ms of two tiles during a 5x cmd+T on Finder).
     /// Both wids in ONE chain is the link. Fullscreen never has it: the chain that hold arms carries only the
     /// window going fullscreen, and its key is an UNTRACKED joiner, so the tracked window the app answers with
     /// can be neither.
@@ -426,15 +459,14 @@ enum WindowEventReducer {
     private static func applyFocusAndBump(_ state: inout TrackedWindowState, wid: CGWindowID,
                                           at: TimeInterval? = nil,
                                           _ source: AttentionWriteSource) -> [ReducerEffect] {
-        var effects: [ReducerEffect] = [.applyFocus(wid), .log(state.mruBumpLog(wid))]
+        var effects: [ReducerEffect] = [.applyFocus(wid), .log(state.mruBumpLog(wid, source))]
         // Focusing proves the window is real: clear any stale phantom latch NOW rather than waiting for the
         // next show's CGS pass, and drop the placeholder its app grew while it looked windowless (#5849).
         if state.clearPhantomOnFocus(wid), let pid = state.window(wid)?.pid {
             effects.append(.removeWindowlessPlaceholder(pid: pid))
         }
         let changed = state.noteFocus(wid, at: at ?? state.now)
-        effects.append(source == .attentionReducer
-            ? .refreshUiImmediately(wids: changed)
+        effects.append(source == .attentionReducer ? .refreshUiImmediately(wids: changed)
             : .refreshUi(wids: changed, onlyWhileSwitcherOpen: false))
         return effects
     }
@@ -555,7 +587,7 @@ enum WindowEventReducer {
                     // no-ops if already tracked); skipped mid Space-transition, where joins are animation
                     // noise, not a switch.
                     if !inSpaceTransition {
-                        effects.append(.discoverWindow(wid: wid, throttled: false))
+                        effects.append(.discoverWindow(wid: wid))
                     }
                 }
             }
@@ -564,9 +596,9 @@ enum WindowEventReducer {
                 // a burst of tabs outruns discovery, so each Cmd-T's window is created, added, and removed
                 // within ~300ms while we never see it. Its creation flag must die with it. Nothing else
                 // drains it: discovery never appends it, focus never lands on it, and 804 "lags a real
-                // close by seconds — or never fires — for apps that retain the CGWindow (Finder)". So every
-                // burst leaked a wid into `recentlyCreated` FOREVER, `discoveryPending` was then permanently
-                // true, and every hold-visible ran to its 20s safety cap instead of releasing (rec13).
+                // close by seconds — or never fires — for apps that retain the CGWindow (Finder)". Without
+                // this drain a burst leaks a wid into `recentlyCreated` FOREVER, so discovery never reads as
+                // complete and every hold-visible runs to its 20s safety cap instead of releasing (rec13).
                 // ...but ONLY if it was superseded, not if it merely MOVED. A window going fullscreen joins
                 // its new Space and then leaves the old one, so the leave arrives for a Space it is no longer
                 // on — draining there killed the promotion of a brand-new fullscreen tab (it never got
@@ -755,7 +787,7 @@ enum WindowEventReducer {
                 // gets no geometry events, so the joiner's stored position is stale for a beat after a
                 // switch (~215ms, rec13) and a stale frame reads as a drag-out
                 // (`testDragOutVerdictUndecidedWhileTheIncomingFrameIsStale`).
-                effects.append(.queryWindowServerState(wids: [wid, previousRepWid], throttled: false))
+                effects.append(.queryWindowServerState(wids: [wid, previousRepWid]))
                 effects.append(.scheduleDragOutCheck(wid: wid, previousRepWid: previousRepWid, attempt: 0))
             }
             effects.append(contentsOf: applyFocusAndBump(&state, wid: wid, at: now, .structuralRepair))
@@ -785,8 +817,8 @@ enum WindowEventReducer {
 
     /// Re-read the AXTabGroup of an app's ON-SCREEN (non-tabbed, Space-holding) windows right when a
     /// Space-membership event signals a tab change, so the tab state reconciles NOW instead of waiting for
-    /// the next switcher show (was `Applications.reconcileTabsForAppOnSpaceEvent` — see its comment there
-    /// for the two callers and why converging BETWEEN shows is load-bearing).
+    /// the next switcher show. Converging BETWEEN shows is load-bearing: a tab change the user makes while
+    /// the switcher is closed must not be discovered only once they summon it.
     /// FULLSCREEN windows are skipped: AX exposes no AXTabGroup for them, so the read yields no titles and
     /// the update no-ops — pure IPC for nothing, in exactly the case that generates the most Space events.
     /// Their grouping is geometry's job, which needs no AX at all.
@@ -802,43 +834,69 @@ enum WindowEventReducer {
     /// settle, and a summon lands inside that wait routinely — a Space switch and the Cmd+Tab that follows it
     /// are one gesture (#5864: 50ms apart in the reporter's capture, against a 250ms debounce), so the
     /// switcher filtered and sorted against the Space the user had just LEFT and visibly re-ordered under
-    /// them a beat later. v11.3.1 had no such gap: it reacted on the leading edge of NSWorkspace's
-    /// `activeSpaceDidChange`. The split is what the debounce is FOR — the per-window Space membership and
+    /// them a beat later. The split is what the debounce is FOR — the per-window Space membership and
     /// the WS state re-query below are expensive and would be re-run by every event of the burst, while the
     /// topology is one CGS round-trip (0.1ms p50, measured) and is the only part a summon needs.
+    // periphery:ignore:parameters state - keeps the reducer's uniform signature
     private static func spaceTransitionStarted(_ state: inout TrackedWindowState) -> [ReducerEffect] {
-        // Deliberately NO `.refreshUi`. Repainting here looks free and is not: `refreshOpenUiAfterExternalEvent`
-        // is throttled at 200ms with a leading edge, so a repaint fired the instant the Space flips SPENDS that
-        // edge, and the update that actually matters — the semantic focus answer following the Space change
-        // — then waits out the tail. Live capture, switcher open
-        // across the transition: repainting here pushed the MRU correction from ~15ms to 220ms after the
-        // summon. The topology write below is what the leading edge is for; the repaint it feeds is the
-        // settled pass's job, 250ms later, exactly as before.
+        // Deliberately NO `.refreshUi`. A repaint fired the instant the Space flips draws the transition's
+        // window storm mid-churn: the per-window membership and the WS state re-query below have not run, so
+        // the list is filtered and sorted against facts that are about to change. The topology write below is
+        // all this edge is for; the repaint it feeds is the settled pass's job, 250ms later.
         [.refreshSpacesTopology]
     }
 
-    /// The Space-switch reaction, once the 1329/1401 burst settles (was `handleSpaceChanged`): refresh the
+    /// The Space-switch reaction, once the 1329/1401 burst settles: refresh the
     /// Space topology + per-window membership (cached for the switcher's hot path, #5721), re-read
     /// fullscreen for the current Space (the Safari full-screen-video window emits no resize/move event),
     /// re-check shortcut disabling for the focused window, and reconcile any open switcher.
     private static func spaceChangeSettled(_ state: inout TrackedWindowState) -> [ReducerEffect] {
         let trackedWids = state.windows.filter { !$0.isWindowlessApp }.compactMap { $0.wid }
         return [.refreshSpacesTopologyAndSync,
-                .queryWindowServerState(wids: trackedWids, throttled: false),
+                .queryWindowServerState(wids: trackedWids),
                 .checkShortcutsForFocusedWindow,
-                .refreshUi(wids: state.windows.compactMap { $0.wid }, onlyWhileSwitcherOpen: false)]
+                .refreshUi(wids: widsOnVisibleSpaces(state), onlyWhileSwitcherOpen: false)]
+    }
+
+    /// The windows a Space switch gives a reason to recapture: the ones on a Space now on screen. Every
+    /// capture costs the OS three signature validations in its permission service (~39ms of its CPU per
+    /// capture, measured on macOS 27), and recapturing every window on every switch is enough on a busy
+    /// desktop to exhaust that service and make macOS ask for Screen Recording again (#6025, #6067). Windows
+    /// elsewhere keep their thumbnail until they are focused or the switcher opens, which recaptures them all.
+    /// `visibleSpaces` is already current (the leading edge re-read it); membership is read before this pass's
+    /// own sync lands, which is fine since a Space switch does not move windows between Spaces.
+    private static func widsOnVisibleSpaces(_ state: TrackedWindowState) -> [CGWindowID] {
+        state.windows.filter { $0.spaceIds.contains { state.visibleSpaces.contains($0) } }.compactMap { $0.wid }
     }
 
     /// An app became frontmost (NSWorkspace — no WS equivalent). It names an app and nothing else: the 808s
     /// macOS emits alongside it fire once per on-Space window, which is a set rather than an answer, so which
     /// window the user landed on can only come from the app. `AttentionModel` reuses that app's last answer,
-    /// or requests one bounded `kAXFocusedWindow` read when it has no answer yet.
+    /// or requests one bounded `kAXFocusedWindow` read when it has no answer yet — unless an answer is
+    /// already on its way because AltTab asked this app for the switch, and then it waits for that one.
     private static func appActivated(_ state: inout TrackedWindowState, pid: pid_t) -> [ReducerEffect] {
         state.frontmostPid = pid
         return []
     }
 
     // MARK: - async read results landing
+
+    /// **A window admitted before its discovery landed has never had its Space observed.** Exact attention
+    /// (`Windows.findOrCreateCandidate`) tracks a window from its WindowServer row alone, so this landing is
+    /// not `newlyTracked` and the newly-tracked branch never records the membership it just read. Left
+    /// `.unavailable`, a close the app confirms is read as out of the query's scope and the window is kept
+    /// until the WindowServer retires its surface, which a macOS 26 Finder delays past 30s
+    /// (`testAWindowAdmittedOnAttentionLearnsItsSpaceWhenDiscoveryLands`).
+    private static func recordFirstSpaceMembership(_ state: inout TrackedWindowState, wid: CGWindowID, pid: pid_t,
+                                                   spaceMembership: SpaceMembershipObservation,
+                                                   isOrderedIn: Bool) -> [ReducerEffect] {
+        guard let i = state.windowIndex(wid), state.windows[i].spaceMembershipObservation == .unavailable,
+              let queried = spaceMembership.spaceIds else { return [] }
+        state.windows[i].spaceMembershipObservation = spaceMembership
+        guard !queried.isEmpty || !isOrderedIn else { return [] }
+        let r = state.applyWindowSpaces(wid, spaceIds: queried)
+        return [.updateScreenId(wid)] + (r.unphantomedRealWindow ? [.removeWindowlessPlaceholder(pid: pid)] : [])
+    }
 
     /// The apply-side of `Applications.addDiscoveredWindow`, after the shell acquired/discriminated the
     /// window and applied its raw AX/WS attributes. Decisions owned here: the pending-removal consume, the
@@ -964,9 +1022,13 @@ enum WindowEventReducer {
             // order event ever fires for those — so tab-grouping's "an on-screen window is nobody's
             // background tab" rule would be unarmed exactly at cold start, which is when a whole desktop of
             // same-frame windows is discovered at once. Forced false for a tab we already know is in the
-            // background, like its Space below.
+            // background, like its Space below, and for a window the WindowServer ordered out after that row
+            // was read. A Space removal can precede the per-window order-out subscription at startup;
+            // either event invalidates the snapshot (`testATabBackgroundedBeforeItsDiscoveryLandsJoinsTheGroup`).
             if let i = state.windowIndex(wid) {
                 state.windows[i].isOrderedIn = isOrderedIn && !adoptedAsInactiveTab
+                    && !wasRemovedFromSpaceWhileUntracked
+                    && !state.carried.offScreen.contains(wid)
                 state.windows[i].spaceMembershipObservation = spaceMembership
             }
             // Override Window.init's current-Space default with the real Space resolved off-main (new
@@ -979,11 +1041,23 @@ enum WindowEventReducer {
                 let r = state.applyWindowSpaces(wid, spaceIds: [])
                 effects.append(.updateScreenId(wid))
                 if r.unphantomedRealWindow { effects.append(.removeWindowlessPlaceholder(pid: window.pid)) }
+                if wasRemovedFromSpaceWhileUntracked, !adoptedAsInactiveTab {
+                    effects.append(contentsOf: holdThroughDiscoveryIfReplaced(&state, wid: wid))
+                }
             } else if let queriedSpaceIds, !queriedSpaceIds.isEmpty || !isOrderedIn {
                 let r = state.applyWindowSpaces(wid, spaceIds: queriedSpaceIds)
                 effects.append(.updateScreenId(wid))
                 if r.unphantomedRealWindow { effects.append(.removeWindowlessPlaceholder(pid: window.pid)) }
             }
+        } else if !adoptedAsInactiveTab {
+            effects.append(contentsOf: recordFirstSpaceMembership(&state, wid: wid, pid: window.pid,
+                spaceMembership: spaceMembership, isOrderedIn: isOrderedIn))
+        }
+        // A window created at 0x0 and sized a millisecond later: the resize reached us while the wid was still
+        // untracked, and no later event re-reads the frame, so the window kept 0x0 and its capture never
+        // matched (`testADiscoveryWithNoFrameAsksTheWindowServerForOne`).
+        if let i = state.windowIndex(wid), !(state.windows[i].size.map { $0.width > 0 && $0.height > 0 } ?? false) {
+            effects.append(.queryWindowServerState(wids: [wid]))
         }
         var tabStateChanged = false
         if tabTitles != nil || state.groups.siblingWids(of: wid) != nil {
@@ -1064,7 +1138,7 @@ enum WindowEventReducer {
                 // forming from the inherited set ALONE ejects whatever a better-informed signal already put in
                 // the group. That set is what `replaced` had when it left, which is a floor, not the answer:
                 // when the app's own AXTabGroup titles land in the same pass and group this wid with MORE of
-                // its tabs, they are the stronger claim about who is in the group. Live QA C-10: a tab opened
+                // its tabs, they are the stronger claim about who is in the group. Measured live: a tab opened
                 // while the cold scan was still running formed the right 4-tab group from `axTitles`, and the
                 // handover split it back into [new, replaced] plus the two it evicted — one window, two tiles.
                 // Union, so neither side can shrink the other. When the two agree, `form` takes its same-set
@@ -1077,10 +1151,10 @@ enum WindowEventReducer {
                 // This wid was discovered by the brute-force AX scan while it was still a background tab, so
                 // the position it arrived with is the one it wore THERE — and the order-in that moved it onto
                 // its parent's frame fired before we ever subscribed to its notifications, so no geometry
-                // event will ever correct it. Live QA T-20 caught it: clicking a background window's tab
+                // event will ever correct it. A live run caught it: clicking a background window's tab
                 // brought that window to the front, and the minted tab still sat at the other window's
                 // cascade position, which is a frame every geometry rule below then reasons from.
-                effects.append(.queryWindowServerState(wids: [wid] + members, throttled: false))
+                effects.append(.queryWindowServerState(wids: [wid] + members))
                 // ...and give it the standing to KEEP that. A mint arrives with no focus history at all, and
                 // `normalizeGroupVisibility` re-elects by recency on the very next pass — handing the group
                 // straight back to a background tab that does have some, whose missing thumbnail then draws
@@ -1111,7 +1185,8 @@ enum WindowEventReducer {
             }
         }
         if newlyTracked {
-            effects.append(contentsOf: reconcile(&state, newlyDiscovered: adoptedAsInactiveTab ? nil : wid))
+            effects.append(contentsOf: reconcile(&state,
+                newlyDiscovered: adoptedAsInactiveTab || wasRemovedFromSpaceWhileUntracked ? nil : wid))
         }
         // Converge the group NOW: the adopted tab is Space-less, so re-reading its app's on-screen actives
         // lets their AXTabGroup claim it immediately, instead of it sitting phantom-hidden until the next
@@ -1167,8 +1242,53 @@ enum WindowEventReducer {
                 effects.append(contentsOf: reconcile(&state))
             }
         }
+        // EVERY completed standalone answer arms the confirmation, not just the first one to follow a group
+        // answer. An inactive tab reads standalone permanently (only the selected tab exposes a bar at all),
+        // so a tab that was displaced and only then dragged out has already been recorded standalone by the
+        // read that followed the displacement, and gating on that edge dropped the read that reported the
+        // real tear-out: T-06 live on 2026-09-17, where Finder kept all three windows in one group and the
+        // escaped one never got its tile. `standaloneSplitSibling` is the gate instead, and an inactive tab
+        // does not pass it: it is ordered OUT.
+        if reconcileTabs, tabGroup == .standalone, state.groups.groupId(of: wid) != nil {
+            let siblingWid = standaloneSplitSibling(state, wid: wid)
+            effects.append(.log("standalone #\(wid) peer=\(siblingWid.map { "#\($0)" } ?? "none") "
+                + "members=[\(standaloneSplitFacts(state, wid: wid))]"))
+            if let siblingWid {
+                effects.append(.queryWindowServerState(wids: [wid, siblingWid]))
+                effects.append(.scheduleStandaloneTabCheck(wid: wid, siblingWid: siblingWid, attempt: 0))
+            }
+        }
         if changed { effects.append(.refreshUi(wids: [wid], onlyWhileSwitcherOpen: true)) }
         return effects
+    }
+
+    /// The physical facts each member of the group carries, for the line above. "No peer" and "a peer, and
+    /// the frames still matched" are different findings and a capture cannot otherwise tell them apart.
+    private static func standaloneSplitFacts(_ state: TrackedWindowState, wid: CGWindowID) -> String {
+        (state.groups.siblingWids(of: wid) ?? []).sorted().map { member -> String in
+            guard let w = state.window(member) else { return "#\(member)gone" }
+            let spaces = w.spaceMembershipObservation.spaceIds.map { "\($0)" } ?? "nil"
+            return "#\(member)\(w.isOrderedIn ? "in" : "out")\(w.spaceIsBorrowed ? "borrowed" : "")sp\(spaces)"
+        }.joined(separator: " ")
+    }
+
+    /// Physical presence is read off `spaceMembershipObservation`, and NOT off `spaceIsBorrowed`. The
+    /// observation is CGS's own answer for this wid and nothing else writes it; `spaceIsBorrowed` is our
+    /// annotation, and every pass that keeps a group coherent re-applies it to the members
+    /// (`geometryGroup`, `updateTabState`, `applyWindowSpaces`). So a window that has just escaped a group
+    /// still wears the flag while CGS places it on a Space in its own right: measured 2026-09-17, T-06's
+    /// torn-out window read `in borrowed sp[1]` and the split declined itself on its own group's
+    /// bookkeeping. An inactive tab is still excluded, by the two facts that are really its own: it is
+    /// ordered OUT, and CGS places it on no Space at all.
+    private static func standaloneSplitSibling(_ state: TrackedWindowState, wid: CGWindowID) -> CGWindowID? {
+        guard let window = state.window(wid), window.isOrderedIn,
+              let spaces = window.spaceMembershipObservation.spaceIds, !spaces.isEmpty,
+              let siblings = state.groups.siblingWids(of: wid) else { return nil }
+        return siblings.sorted().first { siblingWid in
+            guard siblingWid != wid, let sibling = state.window(siblingWid), sibling.isOrderedIn,
+                  let siblingSpaces = sibling.spaceMembershipObservation.spaceIds else { return false }
+            return siblingSpaces.contains { spaces.contains($0) }
+        }
     }
 
     /// A batched WS state query landed (the apply-side of `Applications.updateWindowStatesViaWindowServer`):
@@ -1177,10 +1297,15 @@ enum WindowEventReducer {
     /// dissolves a fullscreen tab group. Re-capture only on-screen windows: a window that just ordered out
     /// can't be screenshotted (a capture grabs a torn-down/blank "skeleton"), so keep its last on-screen
     /// frame and just refresh the layout for the geometry change.
+    /// 4 re-reads at `recheckInterval` (0.4s): longer than any window animation measured.
+    static let transparentRereadLimit = 4
+
     private static func windowServerStateRead(_ state: inout TrackedWindowState, _ snapshots: [WsWindowSnapshot]) -> [ReducerEffect] {
         var changedAny = false
         var toCapture = [CGWindowID]()
         var focusRepairs = [ReducerEffect]()
+        // Returned whether or not anything changed: a window still transparent on its re-read changed nothing.
+        var rereads = [CGWindowID]()
         for snap in snapshots {
             guard let i = state.windowIndex(snap.wid) else { continue }
             var changed = state.windows[i].position != snap.position || state.windows[i].size != snap.size
@@ -1215,6 +1340,19 @@ enum WindowEventReducer {
                 state.windows[i].alpha = snap.alpha
                 changed = true
             }
+            // On screen and fully transparent is how a window looks for the length of an animation: Finder
+            // fades the window a tab is dragged out of, and no event reports the fade ending. Read once, the
+            // value stayed, and the torn-out window was hidden as a phantom (macOS 27.0.1, 2026-10-05). An
+            // invisible reminder window stays transparent, so the re-reads are bounded.
+            if snap.isVisible, snap.alpha == 0 {
+                let done = state.carried.transparentRereads[snap.wid, default: 0]
+                if done < transparentRereadLimit {
+                    state.carried.transparentRereads[snap.wid] = done + 1
+                    rereads.append(snap.wid)
+                }
+            } else {
+                state.carried.transparentRereads[snap.wid] = nil
+            }
             // Both writes above feed the phantom verdict, so the derived flag can flip here — and a flip with
             // no placeholder effect is #5849 in one direction or the other.
             if state.isPhantom(state.windows[i]) != wasPhantom, !state.windows[i].isWindowlessApp {
@@ -1246,8 +1384,9 @@ enum WindowEventReducer {
                 if snap.isVisible { toCapture.append(snap.wid) }
             }
         }
-        guard changedAny else { return [] }
-        var effects = focusRepairs + reconcile(&state)
+        let later: [ReducerEffect] = rereads.isEmpty ? [] : [.queryWindowServerStateLater(wids: rereads)]
+        guard changedAny else { return later }
+        var effects = focusRepairs + reconcile(&state) + later
         effects.append(.refreshUi(wids: toCapture, onlyWhileSwitcherOpen: true))
         return effects
     }
@@ -1399,6 +1538,7 @@ enum WindowEventReducer {
         // just inside that window, so it must not conclude from silence.
         switch TabGroupResolver.dragOutVerdict(joiner: state.tabWindow(window),
                                                previousRepresentative: state.tabWindow(prevRep),
+                                               groupMembers: Set(state.groups.membersByGroup[gid] ?? []),
                                                pairingWindowElapsed: attempt > 0) {
         case .some(true):
             var effects: [ReducerEffect] = [.log("dragOut confirmed #\(wid) left the group of #\(previousRepWid)")]
@@ -1410,6 +1550,36 @@ enum WindowEventReducer {
         case .none:
             return attempt < dragOutMaxAttempts ? [.scheduleDragOutCheck(wid: wid, previousRepWid: previousRepWid, attempt: attempt + 1)] : []
         }
+    }
+
+    /// A completed `standalone` AX answer is still not enough to dissolve a group: live tab switches expose
+    /// that answer transiently. A real active-tab tear-out supplies two independent physical facts after it
+    /// settles, though: the escaped window and the remaining group's active window are both ordered in on
+    /// the same directly-observed Space, at different frames. Re-query WindowServer across a timer boundary,
+    /// then act only if the AX answer and both physical facts still agree.
+    private static func standaloneTabCheck(_ state: inout TrackedWindowState, wid: CGWindowID,
+                                           siblingWid: CGWindowID, attempt: Int) -> [ReducerEffect] {
+        guard let window = state.window(wid), let sibling = state.window(siblingWid),
+              let gid = state.groups.groupId(of: wid), state.groups.groupId(of: siblingWid) == gid,
+              window.tabGroupObservation == .standalone else { return [] }
+        if attempt == 0 {
+            return [.queryWindowServerState(wids: [wid, siblingWid]),
+                    .scheduleStandaloneTabCheck(wid: wid, siblingWid: siblingWid, attempt: 1)]
+        }
+        guard window.isOrderedIn, sibling.isOrderedIn,
+              let spaces = window.spaceMembershipObservation.spaceIds, !spaces.isEmpty,
+              let siblingSpaces = sibling.spaceMembershipObservation.spaceIds,
+              siblingSpaces.contains(where: { spaces.contains($0) }),
+              !state.tabWindow(window).isFullscreen, !state.tabWindow(sibling).isFullscreen,
+              let size = window.size, let position = window.position,
+              let siblingSize = sibling.size, let siblingPosition = sibling.position else { return [] }
+        guard size != siblingSize || position != siblingPosition else { return [] }
+        var effects: [ReducerEffect] = [.log("standalone split confirmed #\(wid) from group peer #\(siblingWid)")]
+        effects.append(contentsOf: state.removeFromGroup(wid, reason: "standaloneSplit").map { .log($0) })
+        if let i = state.windowIndex(wid) { state.windows[i].tabCount = 0 }
+        effects.append(contentsOf: reconcile(&state))
+        effects.append(.refreshUi(wids: [wid, siblingWid], onlyWhileSwitcherOpen: true))
+        return effects
     }
 
     // MARK: - reconcile (was `TabGroup.reconcile` + its three passes)
@@ -1476,10 +1646,16 @@ enum WindowEventReducer {
             // it can't see is NOT evidence of departure (absence of a signal, not a signal of absence —
             // unlike the AX-titles path, whose kept-rule accounts for every member). Union the geometry
             // group with the existing memberships of its members, so re-linking a subset never drops the
-            // unseen rest of the group.
+            // unseen rest of the group. A link to a window shown at another frame is not followed
+            // (`TabGroupResolver.isShownElsewhere`).
             var wids = [group.visibleWid] + background
+            let visibleTab = state.window(group.visibleWid).map { state.tabWindow($0) }
             for w in wids {
-                for m in state.groups.siblingWids(of: w) ?? [] where !wids.contains(m) { wids.append(m) }
+                for m in state.groups.siblingWids(of: w) ?? [] where !wids.contains(m) {
+                    if let visibleTab, let member = state.window(m),
+                       TabGroupResolver.isShownElsewhere(state.tabWindow(member), than: visibleTab) { continue }
+                    wids.append(m)
+                }
             }
             let formed = state.formGroup(wids, representative: group.visibleWid, reason: "geometry")
             effects.append(contentsOf: formed.logs.map { .log($0) })

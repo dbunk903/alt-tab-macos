@@ -14,14 +14,14 @@ class BackgroundWork {
     static var screenshotsQueue: LabeledOperationQueue!
     static var accessibilityCommandsQueue: LabeledOperationQueue!
     static var crashReportsQueue: LabeledOperationQueue!
-    static var permissionsCheckOnTimerQueue: LabeledOperationQueue!
+    static var permissionsCheckQueue: LabeledOperationQueue!
     static var permissionsSystemCallsQueue: LabeledOperationQueue!
 
     private static var totalPotentialThreadCount = 0
 
     static func preStart() {
-        // we make calls to the system permissions API to know if permissions are granted. We do this on a timer
-        permissionsCheckOnTimerQueue = LabeledOperationQueue("permissionsCheckOnTimer", .userInteractive, 1)
+        // we make calls to the system permissions API to know if permissions are granted, at launch and when tccd reports a change
+        permissionsCheckQueue = LabeledOperationQueue("permissionsCheck", .userInteractive, 1)
         // if macOS is overwhelmed, let's reduce the pressure on it by calling permission APIs one at a time
         permissionsSystemCallsQueue = LabeledOperationQueue("permissionsSystemCalls", .userInteractive, 1)
         // we update cachedSCWindows during the first permission check; so we need this queue early
@@ -39,7 +39,7 @@ class BackgroundWork {
         // we main Mission Control state on a background thread. We protect reads from main-thread with an NSLock
         missionControlThread = BackgroundThreadWithRunLoop("missionControl", .userInteractive)
         // we listen to CLI commands (CFMessagePort events)
-        cliEventsThread = BackgroundThreadWithRunLoop("cliMessages", .userInteractive)
+        if cliEventsThread == nil { cliEventsThread = BackgroundThreadWithRunLoop("cliMessages", .userInteractive) }
         // ONE runloop for every app's AXObserver, however many apps are running. Per-app runloops would put
         // the thread budget in each user's app count; per-window sources are what leaked in #5612.
         axSemanticsThread = BackgroundThreadWithRunLoop("axSemantics", .userInteractive)
@@ -125,11 +125,17 @@ class BackgroundWork {
 
         /// Same, after a delay. The timer is scheduled ON this thread's runloop, so the block still lands
         /// where the state it touches lives.
+        ///
+        /// A `CFRunLoopTimer` defaults to ZERO tolerance, i.e. it demands its own exact wakeup and the OS
+        /// can't batch it with anything else. Nothing scheduled here is a deadline a user waits on — it is
+        /// AX retry backoff and the 30s recovery tick, all of it aimed at apps that are already not
+        /// answering — so give it the same 10% the OS applies to `dispatch_after` on its own.
         func asyncAfter(_ seconds: Double, _ block: @escaping () -> Void) {
             guard let runLoop else { return }
             let timer = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + seconds, 0, 0, 0) { _ in
                 block()
             }
+            CFRunLoopTimerSetTolerance(timer, seconds / 10)
             CFRunLoopAddTimer(runLoop, timer, .commonModes)
             CFRunLoopWakeUp(runLoop)
         }
@@ -156,13 +162,9 @@ class BackgroundWork {
 
 class LabeledOperationQueue: OperationQueue, @unchecked Sendable {
     let strongUnderlyingQueue: DispatchQueue
-    private var _activeCallbacks: Int32 = 0
-    var activeCallbacks: Int {
-        Int(OSAtomicAdd32(0, &_activeCallbacks))
-    }
 
     init(_ label: String, _ qos: DispatchQoS, _ maxConcurrentOperationCount: Int) {
-        strongUnderlyingQueue = DispatchQueue(label: label, attributes: [.concurrent])
+        strongUnderlyingQueue = DispatchQueue(label: label, qos: qos, attributes: [.concurrent])
         super.init()
         self.maxConcurrentOperationCount = maxConcurrentOperationCount
         BackgroundWork.addPotentialThreadCount(maxConcurrentOperationCount)
@@ -173,14 +175,5 @@ class LabeledOperationQueue: OperationQueue, @unchecked Sendable {
         strongUnderlyingQueue.asyncAfter(deadline: deadline) { [weak self] in
             self?.addOperation(block)
         }
-    }
-}
-
-extension LabeledOperationQueue {
-    @inline(__always)
-    func trackCallbacks<T>(_ body: () throws -> T) rethrows -> T {
-        OSAtomicIncrement32(&_activeCallbacks)
-        defer { OSAtomicDecrement32(&_activeCallbacks) }
-        return try body()
     }
 }
